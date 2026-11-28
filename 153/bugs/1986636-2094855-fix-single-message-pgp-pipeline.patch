@@ -1,7 +1,7 @@
 # HG changeset patch
 # User Betterbird <betterbird@betterbird.eu> and DeekSeek
 # Date 1795252187 -7200
-# Parent  293c4a2a2d4eedf4f88325d2441f5a9d707d0d33
+# Parent  e75c8c90f2bcbe150b0d3c09de287ccbe821aff2
 Bug 1986636 and bug 2094855: Fix single message PGP pipeline.
 
 Opening several OpenPGP-encrypted messages in tabs at once, or restoring
@@ -196,13 +196,15 @@ diff --git a/mail/extensions/openpgp/content/modules/mimeDecrypt.sys.mjs b/mail/
      }
  
      const spec = this.uri ? this.uri.spec : null;
-@@ -428,25 +377,23 @@ MimeDecryptHandler.prototype = {
+@@ -428,25 +377,25 @@ MimeDecryptHandler.prototype = {
          spec,
          false
        )
      ) {
 -      EnigmailSingletons.addUriWithNestedEncryptedPart(this.msgUriSpec);
-+      EnigmailSingletons.addUriWithNestedEncryptedPart(spec);
++      if (this.uri) {
++        EnigmailSingletons.addUriWithNestedEncryptedPart(spec);
++      }
        // ignore, do not display
 -      lazy.log.debug(
 -        `Found uri with nested encrypted part: ${this.msgUriSpec}`
@@ -226,31 +228,43 @@ diff --git a/mail/extensions/openpgp/content/modules/mimeDecrypt.sys.mjs b/mail/
        if (mimeSvc.mailChannel) {
          const { headerNames, headerValues } = mimeSvc.mailChannel;
          options.fromAddr = lazy.EnigmailFuncs.stripEmail(
-@@ -466,12 +413,20 @@ MimeDecryptHandler.prototype = {
+@@ -466,12 +415,24 @@ MimeDecryptHandler.prototype = {
  
        // The processing of a contained signed message must be able to
        // check that this parent object is encrypted. We set the msg ID
        // early, despite the full results not yet being available.
 -      LAST_MSG.lastMessageURI = lazy.EnigmailURIs.msgIdentificationFromUrl(
 -        this.uri
-+      const entry = {
-+        lastMessageURI: lazy.EnigmailURIs.msgIdentificationFromUrl(this.uri),
-+        mimePartNumber: this.mimePartNumber,
-+        lastMessageData: "",
-+        lastStatus: null,
-+        gossip: [],
-+      };
-+      EnigmailSingletons.setDecryptedMessageCacheEntry(
-+        entry.lastMessageURI.folder,
-+        entry.lastMessageURI.msgNum,
-+        entry
-       );
+-      );
 -      LAST_MSG.mimePartNumber = this.mimePartNumber;
++      const msgId = lazy.EnigmailURIs.msgIdentificationFromUrl(this.uri);
++      let entry = null;
++      if (msgId) {
++        entry = {
++          lastMessageURI: msgId,
++          mimePartNumber: this.mimePartNumber,
++          lastMessageData: "",
++          lastStatus: null,
++          gossip: [],
++        };
++        EnigmailSingletons.setDecryptedMessageCacheEntry(
++          msgId.folder,
++          msgId.msgNum,
++          entry
++        );
++      }
  
        options.noOutput = false;
        options.verifyOnly = false;
        options.uiFlags = lazy.EnigmailConstants.UI_PGP_MIME;
-@@ -531,25 +486,32 @@ MimeDecryptHandler.prototype = {
+@@ -525,31 +486,39 @@ MimeDecryptHandler.prototype = {
+ 
+       // Don't remember the last message if it contains an embedded PGP/MIME
+       // message to avoid ending up in a loop.
+       if (
++        entry &&
+         this.mimePartNumber === "1" &&
+         this.decryptedData.search(
            /^Content-Type:[\t ]+multipart\/encrypted/im
          ) < 0 &&
          !decError
@@ -258,12 +272,13 @@ diff --git a/mail/extensions/openpgp/content/modules/mimeDecrypt.sys.mjs b/mail/
 -        LAST_MSG.lastMessageData = this.decryptedData;
 -        LAST_MSG.lastStatus = this.returnStatus;
 -        LAST_MSG.lastStatus.decryptedHeaders = this.decryptedHeaders;
+-      } else {
+-        LAST_MSG.lastMessageURI = null;
+-        LAST_MSG.lastMessageData = "";
 +        entry.lastMessageData = this.decryptedData;
 +        entry.lastStatus = this.returnStatus;
 +        entry.lastStatus.decryptedHeaders = this.decryptedHeaders;
-       } else {
--        LAST_MSG.lastMessageURI = null;
--        LAST_MSG.lastMessageData = "";
++      } else if (entry) {
 +        EnigmailSingletons.deleteDecryptedMessageCacheEntry(
 +          entry.lastMessageURI.folder,
 +          entry.lastMessageURI.msgNum
@@ -292,12 +307,15 @@ diff --git a/mail/extensions/openpgp/content/modules/mimeDecrypt.sys.mjs b/mail/
    },
  
    /**
-@@ -799,8 +761,16 @@ MimeDecryptHandler.prototype = {
+@@ -799,8 +768,19 @@ MimeDecryptHandler.prototype = {
    /**
     * Process the Autocrypt-Gossip header lines.
     */
    async extractAutocryptGossip() {
 +    const currMsg = lazy.EnigmailURIs.msgIdentificationFromUrl(this.uri);
++    if (!currMsg) {
++      return;
++    }
 +    const entry = EnigmailSingletons.getDecryptedMessageCacheEntry(
 +      currMsg.folder,
 +      currMsg.msgNum
@@ -309,7 +327,7 @@ diff --git a/mail/extensions/openpgp/content/modules/mimeDecrypt.sys.mjs b/mail/
        // TODO: already available as this.decryptedHeaders.get("autocrypt-gossip")
        MimeParser.extractHeaders(this.decryptedData).get("autocrypt-gossip") ||
        [];
-@@ -809,9 +779,9 @@ MimeDecryptHandler.prototype = {
+@@ -809,9 +789,9 @@ MimeDecryptHandler.prototype = {
          const keyData = atob(
            MimeParser.getParameter(h.replace(/ /g, ""), "keydata")
          );
@@ -407,7 +425,7 @@ diff --git a/mail/extensions/openpgp/content/modules/mimeVerify.sys.mjs b/mail/e
      this.backgroundJob = false;
  
      // don't try to verify if no message found
-@@ -456,48 +447,19 @@ MimeVerify.prototype = {
+@@ -456,48 +447,21 @@ MimeVerify.prototype = {
          );
        }
      }
@@ -415,7 +433,9 @@ diff --git a/mail/extensions/openpgp/content/modules/mimeVerify.sys.mjs b/mail/e
 -    if (!this.isAllowedSigPart(this.mimePartNumber, this.msgUriSpec)) {
 -      lazy.EnigmailSingletons.addUriWithNestedSignedPart(this.msgUriSpec);
 +    if (!this.isAllowedSigPart(this.mimePartNumber, this.uri?.spec)) {
-+      lazy.EnigmailSingletons.addUriWithNestedSignedPart(this.uri?.spec);
++      if (this.uri) {
++        lazy.EnigmailSingletons.addUriWithNestedSignedPart(this.uri.spec);
++      }
        return;
      }
  
