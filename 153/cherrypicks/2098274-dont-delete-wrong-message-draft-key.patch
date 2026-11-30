@@ -1,0 +1,105 @@
+# HG changeset patch
+# User Welpy-cw <58345540+Welpy-cw@users.noreply.github.com>
+# Date 1796064259 -7200
+# Node ID db3d896f33ae54abf6c2a18ec4efd4936fc829e9
+# Parent  290d88ba7b5fb8f502732dc2576b4be03d9d316f
+Bug 2098274 - Don't delete an unrelated message using a draft's key from another folder. r=mkmelin
+
+Both RemoveDraftOrTemplate()'s IMAP fallback and RemoveDraft() took the
+message key from the previous version's URI, but deleted the message with
+that key in the folder the new version was saved to. If the previous version
+was in another folder, the same key could belong to an unrelated message.
+Only delete when the previous version's URI is that folder's URI for the key.
+
+Also remove RemoveDraft()'s IMAP fallback. It passed the non-existent
+nsMsgFolderFlags.Expunged as IMAP flags, so it has stored no flags since
+bug 453908.
+
+Differential Revision: https://phabricator.services.mozilla.com/D346631
+
+diff --git a/mail/components/compose/content/MsgComposeCommands.js b/mail/components/compose/content/MsgComposeCommands.js
+--- a/mail/components/compose/content/MsgComposeCommands.js
++++ b/mail/components/compose/content/MsgComposeCommands.js
+@@ -8115,32 +8115,28 @@ function ComposeCanClose() {
+ }
+ 
+ function RemoveDraft() {
+   try {
+-    var draftUri = gMsgCompose.compFields.draftId;
+-    var msgKey = draftUri.substr(draftUri.indexOf("#") + 1);
++    const draftUri = gMsgCompose.compFields.draftId;
++    const msgKey = draftUri.substr(draftUri.indexOf("#") + 1);
+     const folder = MailUtils.getExistingFolder(gMsgCompose.savedFolderURI);
+-    if (!folder) {
++    // The key only identifies the draft in the folder it was saved to.
++    if (
++      !folder?.getFlag(Ci.nsMsgFolderFlags.Drafts) ||
++      folder.generateMessageURI(msgKey) != draftUri
++    ) {
+       return;
+     }
+-    try {
+-      if (folder.getFlag(Ci.nsMsgFolderFlags.Drafts)) {
+-        const msgHdr = folder.GetMessageHeader(msgKey);
+-        folder.deleteMessages([msgHdr], null, true, false, null, false);
+-      }
+-    } catch (ex) {
+-      // couldn't find header - perhaps an imap folder.
+-      var imapFolder = folder.QueryInterface(Ci.nsIMsgImapMailFolder);
+-      if (imapFolder) {
+-        imapFolder.storeImapFlags(
+-          Ci.nsMsgFolderFlags.Expunged,
+-          true,
+-          [msgKey],
+-          null
+-        );
+-      }
+-    }
+-  } catch (ex) {}
++    // The header may legitimately be missing, e.g. if an IMAP folder isn't
++    // up to date. Leave the draft alone then.
++    if (!folder.msgDatabase.containsKey(msgKey)) {
++      return;
++    }
++    const msgHdr = folder.GetMessageHeader(msgKey);
++    folder.deleteMessages([msgHdr], null, true, false, null, false);
++  } catch (ex) {
++    console.warn("Removing the autosaved draft failed", ex);
++  }
+ }
+ 
+ function SetContentAndBodyAsUnmodified() {
+   gMsgCompose.bodyModified = false;
+diff --git a/mailnews/compose/src/nsMsgCompose.cpp b/mailnews/compose/src/nsMsgCompose.cpp
+--- a/mailnews/compose/src/nsMsgCompose.cpp
++++ b/mailnews/compose/src/nsMsgCompose.cpp
+@@ -3177,9 +3177,10 @@ nsresult nsMsgComposeSendListener::Remov
+   nsresult rv;
+   nsCOMPtr<nsIMsgFolder> msgFolder;
+   nsCOMPtr<nsIMsgDBHdr> msgDBHdr;
+   rv = GetMsgDBHdrFromURI(msgURI, getter_AddRefs(msgDBHdr));
+-  NS_ASSERTION(
++  // Not fatal: the IMAP fallback below handles a header that isn't in the db.
++  NS_WARNING_ASSERTION(
+       NS_SUCCEEDED(rv),
+       "RemoveDraftOrTemplate can't get msg header DB interface pointer");
+   if (NS_SUCCEEDED(rv) && msgDBHdr) {
+     do {  // Break on failure or removal not needed.
+@@ -3250,9 +3251,16 @@ nsresult nsMsgComposeSendListener::Remov
+         if (str) {
+           nsAutoCString srcStr(str + 1);
+           nsresult err;
+           nsMsgKey messageID = srcStr.ToInteger(&err);
+-          if (messageID != nsMsgKey_None) {
++          // The folder is the one we just saved to. Only mark the message
++          // deleted if the previous version was saved there too, since the
++          // key means nothing in another folder.
++          nsAutoCString expectedURI;
++          if (NS_SUCCEEDED(err) && messageID != nsMsgKey_None &&
++              NS_SUCCEEDED(
++                  msgFolder->GenerateMessageURI(messageID, expectedURI)) &&
++              expectedURI.Equals(msgURI)) {
+             rv = imapFolder->StoreImapFlags(kImapMsgDeletedFlag, true,
+                                             {messageID}, nullptr);
+           }
+         }
