@@ -1,0 +1,538 @@
+# HG changeset patch
+# User Magnus Melin <mkmelin+mozilla@iki.fi>
+# Date 1796344993 -7200
+# Node ID 726685790c910b4ac2880f5b5b422933fe2bbd00
+# Parent  8f03c03fcfe6237c24fc20443e70fcb37098571f
+Bug 1839085 - Ignore diacritics in search, quick filter and filters. r=tobyp
+
+Searching for "paris" should find "París" (see also bug 506064), but folding
+diacritics unconditionally would be wrong for languages where these are
+distinct letters rather than accents: "för" would start finding "for", and
+existing filters would silently change meaning on upgrade.
+
+So make it a tri-state pref, mail.matchdiacritics, mirroring the meaning of
+findbar.matchdiacritics: 0 never, 1 always, other auto. The default is auto,
+where diacritics are significant only when the search term itself has some, so
+"paris" finds "París" but "París" does not find "paris".
+
+Folding uses ToNaked() from nsUnicharUtils, the same primitive nsFind uses for
+the find bar, so no ICU transliteration and no change to the ICU build
+configuration is needed. Note this also maps letters with a single-character
+ASCII fallback (ø, ł, đ), which is another reason not to fold unconditionally.
+
+nsMsgSearchValue gains utf16StringNoDiacritics so the needle is folded once
+when the value is set rather than once per message; the haystack is only
+copied and folded when diacritics are insignificant for the term and the
+string isn't ASCII. IsEmpty and IsntEmpty keep looking at the original string,
+since a value consisting only of combining marks isn't empty even though it
+folds to nothing.
+
+test_searchBody.js distinguishes groups of messages by markers that differ
+only in their diacritics ("huhu" vs "hühü"), so it now pins the pref per test
+and gets two auto-mode entries that assert the folding end to end.
+
+Inspired by: https://github.com/Betterbird/thunderbird-patches/blob/main/153/features/feature-506064-match-diacritics.patch
+
+Differential Revision: https://phabricator.services.mozilla.com/D324599
+
+diff --git a/mail/app/StaticPrefList.yaml b/mail/app/StaticPrefList.yaml
+--- a/mail/app/StaticPrefList.yaml
++++ b/mail/app/StaticPrefList.yaml
+@@ -30,8 +30,19 @@
+   type: int32_t
+   value: 0
+   mirror: always
+ 
++# How search, quick filter and filters treat diacritics. Mirrors the meaning of
++# findbar.matchdiacritics.
++# - 0: never, i.e. always ignore diacritics ("för" also finds "for")
++# - 1: always, i.e. diacritics must match exactly
++# - other: auto, ignore diacritics unless the search term itself has some, so
++#   "paris" finds "París" but "París" doesn't find "paris"
++- name: mail.matchdiacritics
++  type: int32_t
++  value: 2
++  mirror: always
++
+ # If special folders (trash, drafts, etc.) on remote servers should use names
+ # provided by localizers, instead of names from the server.
+ - name: mail.useLocalizedFolderNames
+   type: bool
+diff --git a/mailnews/base/src/nsMsgUtils.cpp b/mailnews/base/src/nsMsgUtils.cpp
+--- a/mailnews/base/src/nsMsgUtils.cpp
++++ b/mailnews/base/src/nsMsgUtils.cpp
+@@ -55,11 +55,13 @@
+ #include "nsIInputStream.h"
+ #include "nsIChannel.h"
+ #include "nsIURIMutator.h"
+ #include "nsReadableUtils.h"
++#include "nsUnicharUtils.h"
+ #include "mozilla/Preferences.h"
+ #include "mozilla/Encoding.h"
+ #include "mozilla/EncodingDetector.h"
++#include "mozilla/TextUtils.h"
+ #include "mozilla/UniquePtr.h"
+ #include "mozilla/Utf8.h"
+ #include "mozilla/Buffer.h"
+ #include "nsIPromptService.h"
+@@ -264,8 +266,16 @@ inline uint32_t StringHash(const nsStrin
+   const char16_t* strbuf = str.get();
+   return StringHash(reinterpret_cast<const char*>(strbuf), str.Length() * 2);
+ }
+ 
++void NS_MsgStripDiacritics(const nsAString& aIn, nsString& aOut) {
++  aOut = aIn;
++  // ToNaked() leaves ASCII alone, so skip the walk for the common case.
++  if (!mozilla::IsAscii(aIn)) {
++    ToNaked(aOut);
++  }
++}
++
+ const static uint32_t MAX_LEN = 55;
+ 
+ // XXX : The number of UTF-16 2byte code units are half the number of
+ // bytes in legacy encodings for CJK strings and non-Latin1 in UTF-8.
+diff --git a/mailnews/base/src/nsMsgUtils.h b/mailnews/base/src/nsMsgUtils.h
+--- a/mailnews/base/src/nsMsgUtils.h
++++ b/mailnews/base/src/nsMsgUtils.h
+@@ -246,8 +246,18 @@ nsresult MsgUnescapeString(const nsACStr
+ 
+ nsresult MsgEscapeURL(const nsACString& aStr, uint32_t aFlags,
+                       nsACString& aResult);
+ 
++/**
++ * Copy aIn to aOut with diacritics stripped, so that "Paris" and "París"
++ * compare equal. Precomposed characters are mapped to their base character,
++ * combining marks are dropped, and letters with a single-character ASCII
++ * fallback (ø, ł, đ, ...) are mapped to it. Letters whose fallback is more than
++ * one character (æ, ß, ...) are left alone, since folding them would change the
++ * length of the string. This is the same folding the Firefox find bar uses.
++ */
++void NS_MsgStripDiacritics(const nsAString& aIn, nsString& aOut);
++
+ // Given a message db and a set of keys, fetch the corresponding message
+ // headers.
+ nsresult MsgGetHeadersFromKeys(nsIMsgDatabase* aDB,
+                                const nsTArray<nsMsgKey>& aMsgKeys,
+diff --git a/mailnews/search/public/nsMsgSearchCore.idl b/mailnews/search/public/nsMsgSearchCore.idl
+--- a/mailnews/search/public/nsMsgSearchCore.idl
++++ b/mailnews/search/public/nsMsgSearchCore.idl
+@@ -180,11 +180,15 @@ typedef struct nsMsgSearchValue
+       nsIMsgFolder *folder;
+       uint32_t junkStatus;
+       uint32_t junkPercent;
+     } u;
+-    // We keep two versions of the string to avoid conversion at "search time".
++    // We keep several versions of the string to avoid conversion at
++    // "search time". Anything assigning to these must keep them in sync;
++    // utf16StringNoDiacritics is utf16String passed through
++    // NS_MsgStripDiacritics().
+     nsCString utf8String;
+     nsString utf16String;
++    nsString utf16StringNoDiacritics;
+ } nsMsgSearchValue;
+ %}
+ 
+ [ptr] native nsMsgSearchTerm(nsMsgSearchTerm);
+diff --git a/mailnews/search/src/nsMsgSearchTerm.cpp b/mailnews/search/src/nsMsgSearchTerm.cpp
+--- a/mailnews/search/src/nsMsgSearchTerm.cpp
++++ b/mailnews/search/src/nsMsgSearchTerm.cpp
+@@ -34,8 +34,10 @@
+ #include "nsIAbManager.h"
+ #include "mozilla/Components.h"
+ #include "mozilla/mailnews/MimeHeaderParser.h"
+ #include "mozilla/Preferences.h"
++#include "mozilla/StaticPrefs_mail.h"
++#include "mozilla/TextUtils.h"
+ #include "mozilla/Utf8.h"
+ 
+ using mozilla::Preferences;
+ using namespace mozilla::mailnews;
+@@ -505,8 +507,9 @@ nsresult nsMsgSearchTerm::ParseValue(cha
+     if (quoteVal && inStream[valueLen - 1] == '"') valueLen--;
+ 
+     m_value.utf8String.Assign(inStream, valueLen);
+     CopyUTF8toUTF16(m_value.utf8String, m_value.utf16String);
++    NS_MsgStripDiacritics(m_value.utf16String, m_value.utf16StringNoDiacritics);
+   } else {
+     switch (m_attribute) {
+       case nsMsgSearchAttrib::Date:
+         PR_ParseTimeString(inStream, false, &m_value.u.date);
+@@ -972,39 +975,67 @@ nsresult nsMsgSearchTerm::MatchString(co
+ 
+   bool result = false;
+ 
+   nsresult rv = NS_OK;
+-  auto needle = m_value.utf16String;
++
++  // Only strip diacritics off the haystack when they aren't significant for
++  // this term, otherwise "för" would also find "for".
++  bool ignoreDiacritics;
++  switch (mozilla::StaticPrefs::mail_matchdiacritics()) {
++    case 1:  // Always match diacritics.
++      ignoreDiacritics = false;
++      break;
++    case 0:  // Never match diacritics.
++      ignoreDiacritics = true;
++      break;
++    default:  // Auto: significant only if the user typed some.
++      ignoreDiacritics =
++          m_value.utf16StringNoDiacritics.Equals(m_value.utf16String);
++      break;
++  }
++
++  const nsAString& needle =
++      ignoreDiacritics ? m_value.utf16StringNoDiacritics : m_value.utf16String;
++
++  nsAutoString strippedStrToMatch;
++  const nsAString* haystack = &utf16StrToMatch;
++  if (ignoreDiacritics && !mozilla::IsAscii(utf16StrToMatch)) {
++    strippedStrToMatch = utf16StrToMatch;
++    ToNaked(strippedStrToMatch);
++    haystack = &strippedStrToMatch;
++  }
+ 
+   switch (m_operator) {
+     case nsMsgSearchOp::Contains:
+-      if (CaseInsensitiveFindInReadable(needle, utf16StrToMatch)) result = true;
++      if (CaseInsensitiveFindInReadable(needle, *haystack)) result = true;
+       break;
+     case nsMsgSearchOp::DoesntContain:
+-      if (!CaseInsensitiveFindInReadable(needle, utf16StrToMatch))
++      if (!CaseInsensitiveFindInReadable(needle, *haystack))
+         result = true;
+       break;
+     case nsMsgSearchOp::Is:
+-      if (needle.Equals(utf16StrToMatch, nsCaseInsensitiveStringComparator))
++      if (needle.Equals(*haystack, nsCaseInsensitiveStringComparator))
+         result = true;
+       break;
+     case nsMsgSearchOp::Isnt:
+-      if (!needle.Equals(utf16StrToMatch, nsCaseInsensitiveStringComparator))
++      if (!needle.Equals(*haystack, nsCaseInsensitiveStringComparator))
+         result = true;
+       break;
+     case nsMsgSearchOp::IsEmpty:
++      // Emptiness is a property of the original string: a value consisting
++      // only of combining marks isn't empty, even though it strips to nothing.
+       if (utf16StrToMatch.IsEmpty()) result = true;
+       break;
+     case nsMsgSearchOp::IsntEmpty:
+       if (!utf16StrToMatch.IsEmpty()) result = true;
+       break;
+     case nsMsgSearchOp::BeginsWith:
+-      if (StringBeginsWith(utf16StrToMatch, needle,
++      if (StringBeginsWith(*haystack, needle,
+                            nsCaseInsensitiveStringComparator))
+         result = true;
+       break;
+     case nsMsgSearchOp::EndsWith:
+-      if (StringEndsWith(utf16StrToMatch, needle,
++      if (StringEndsWith(*haystack, needle,
+                          nsCaseInsensitiveStringComparator))
+         result = true;
+       break;
+     default:
+@@ -1763,8 +1794,9 @@ nsresult nsMsgResultElement::AssignValue
+         nsString unicodeString;
+         rv = src->GetStr(unicodeString);
+         CopyUTF16toUTF8(unicodeString, dst->utf8String);
+         dst->utf16String = unicodeString;
++        NS_MsgStripDiacritics(unicodeString, dst->utf16StringNoDiacritics);
+       } else
+         rv = NS_ERROR_INVALID_ARG;
+   }
+   return rv;
+diff --git a/mailnews/search/src/nsMsgSearchValue.cpp b/mailnews/search/src/nsMsgSearchValue.cpp
+--- a/mailnews/search/src/nsMsgSearchValue.cpp
++++ b/mailnews/search/src/nsMsgSearchValue.cpp
+@@ -56,8 +56,9 @@ NS_IMETHODIMP
+ nsMsgSearchValueImpl::SetStr(const nsAString& aValue) {
+   NS_ENSURE_TRUE(IS_STRING_ATTRIBUTE(mValue.attribute), NS_ERROR_ILLEGAL_VALUE);
+   CopyUTF16toUTF8(aValue, mValue.utf8String);
+   mValue.utf16String = aValue;
++  NS_MsgStripDiacritics(aValue, mValue.utf16StringNoDiacritics);
+   return NS_OK;
+ }
+ 
+ NS_IMETHODIMP
+diff --git a/mailnews/search/test/unit/test_searchBody.js b/mailnews/search/test/unit/test_searchBody.js
+--- a/mailnews/search/test/unit/test_searchBody.js
++++ b/mailnews/search/test/unit/test_searchBody.js
+@@ -34,8 +34,15 @@ var offlineMailFilter = Ci.nsMsgSearchSc
+ var news = Ci.nsMsgSearchScope.news; // control entry not enabled
+ 
+ var Body = Ci.nsMsgSearchAttrib.Body;
+ 
++// This test distinguishes groups of messages by near-identical markers that
++// differ only in their diacritics ("huhu" vs. "hühü"), so run the body tests
++// with diacritics significant. The `matchdiacritics` property overrides this
++// per test. See mail.matchdiacritics.
++const DIACRITICS_ALWAYS = 1;
++const DIACRITICS_AUTO = 2;
++
+ var Files = [
+   "../../../data/base64-1",
+   "../../../data/basic1",
+   "../../../data/multipart-base64-2",
+@@ -235,8 +242,24 @@ var Tests = [
+   // Body text accumulated across quoted-printable soft line breaks must
+   // still be searched when the message ends on one.
+   { value: "qptrailingplain", op: Contains, count: 1 },
+   { value: "qptrailinghtml", op: Contains, count: 1 },
++
++  // With the default diacritics handling an unaccented search term also finds
++  // accented text, so "huhu" matches the ten "huhu" messages plus the nine
++  // "hühü" ones, while the accented term stays exact.
++  {
++    value: "huhu",
++    op: Contains,
++    count: 19,
++    matchdiacritics: DIACRITICS_AUTO,
++  },
++  {
++    value: "hühü",
++    op: Contains,
++    count: 9,
++    matchdiacritics: DIACRITICS_AUTO,
++  },
+ ];
+ 
+ function fixFile(file) {
+   var fstream = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(
+@@ -305,8 +328,12 @@ var copyListener = {
+ 
+ add_setup(async function () {
+   do_get_profile();
+ 
++  registerCleanupFunction(() => {
++    Services.prefs.clearUserPref("mail.matchdiacritics");
++  });
++
+   await OpenPGPTestUtils.initOpenPGP();
+   await OpenPGPTestUtils.importPrivateKey(
+     null,
+     do_get_file(
+@@ -385,8 +412,12 @@ add_task(async function run_tests() {
+ // process each test from queue, calls itself upon completion of each search
+ function testBodySearch() {
+   var test = Tests.shift();
+   if (test) {
++    Services.prefs.setIntPref(
++      "mail.matchdiacritics",
++      test.matchdiacritics ?? DIACRITICS_ALWAYS
++    );
+     new TestSearch(
+       localAccountUtils.inboxFolder,
+       test.value,
+       Body,
+diff --git a/mailnews/search/test/unit/test_searchDiacritics.js b/mailnews/search/test/unit/test_searchDiacritics.js
+new file mode 100644
+--- /dev/null
++++ b/mailnews/search/test/unit/test_searchDiacritics.js
+@@ -0,0 +1,191 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/*
++ * Test diacritics handling in search terms, controlled by mail.matchdiacritics.
++ */
++
++const Contains = Ci.nsMsgSearchOp.Contains;
++const DoesntContain = Ci.nsMsgSearchOp.DoesntContain;
++const Is = Ci.nsMsgSearchOp.Is;
++const Isnt = Ci.nsMsgSearchOp.Isnt;
++const BeginsWith = Ci.nsMsgSearchOp.BeginsWith;
++const EndsWith = Ci.nsMsgSearchOp.EndsWith;
++const Subject = Ci.nsMsgSearchAttrib.Subject;
++
++const NEVER = 0;
++const ALWAYS = 1;
++const AUTO = 2;
++
++const searchSession = Cc[
++  "@mozilla.org/messenger/searchSession;1"
++].createInstance(Ci.nsIMsgSearchSession);
++
++function encodeWord(str) {
++  const bytes = new TextEncoder().encode(str);
++  return `=?UTF-8?B?${btoa(String.fromCharCode(...bytes))}?=`;
++}
++
++/**
++ * Match `headerValue` against a subject search term for `needle`.
++ *
++ * @param {nsMsgSearchOpValue} op
++ * @param {string} needle - The string the user searched for.
++ * @param {string} headerValue - The decoded header value to match against.
++ * @returns {boolean}
++ */
++function match(op, needle, headerValue) {
++  const term = searchSession.createTerm();
++  const value = term.value;
++  value.attrib = Subject;
++  value.str = needle;
++  term.attrib = Subject;
++  term.value = value;
++  term.op = op;
++  // matchRfc2047String() takes a raw ACString, which XPConnect would mangle
++  // for non-ASCII input, so hand it an encoded word instead.
++  return term.matchRfc2047String(encodeWord(headerValue), "UTF-8", false);
++}
++
++add_task(function testAuto() {
++  Services.prefs.setIntPref("mail.matchdiacritics", AUTO);
++
++  // The bug 506064 case: an unaccented search term finds accented text.
++  Assert.ok(
++    match(Contains, "paris", "Vacaciones en París"),
++    "'paris' should find 'París' in auto mode"
++  );
++  Assert.ok(
++    match(Contains, "PARIS", "Vacaciones en París"),
++    "matching should still be case insensitive when folding diacritics"
++  );
++  Assert.ok(
++    match(Contains, "parís", "Vacaciones en París"),
++    "'parís' should find 'París' in auto mode"
++  );
++
++  // ...but an accented search term stays exact, so languages where these are
++  // distinct letters don't lose precision. See bug 506064 comment 11.
++  Assert.ok(
++    !match(Contains, "parís", "hoteles paris"),
++    "'parís' should not find 'paris' in auto mode"
++  );
++  Assert.ok(
++    !match(Contains, "för", "for now"),
++    "'för' should not find 'for' in auto mode"
++  );
++  Assert.ok(
++    match(Contains, "för", "för nu"),
++    "'för' should find 'för' in auto mode"
++  );
++});
++
++add_task(function testNever() {
++  Services.prefs.setIntPref("mail.matchdiacritics", NEVER);
++
++  Assert.ok(
++    match(Contains, "paris", "Vacaciones en París"),
++    "'paris' should find 'París' when never matching diacritics"
++  );
++  Assert.ok(
++    match(Contains, "parís", "hoteles paris"),
++    "'parís' should find 'paris' when never matching diacritics"
++  );
++  Assert.ok(
++    match(Contains, "för", "for now"),
++    "'för' should find 'for' when never matching diacritics"
++  );
++});
++
++add_task(function testAlways() {
++  Services.prefs.setIntPref("mail.matchdiacritics", ALWAYS);
++
++  Assert.ok(
++    !match(Contains, "paris", "Vacaciones en París"),
++    "'paris' should not find 'París' when always matching diacritics"
++  );
++  Assert.ok(
++    !match(Contains, "parís", "hoteles paris"),
++    "'parís' should not find 'paris' when always matching diacritics"
++  );
++  Assert.ok(
++    match(Contains, "parís", "Vacaciones en París"),
++    "'parís' should find 'París' when always matching diacritics"
++  );
++});
++
++add_task(function testOperators() {
++  Services.prefs.setIntPref("mail.matchdiacritics", AUTO);
++
++  Assert.ok(match(Is, "paris", "París"), "Is should ignore diacritics");
++  Assert.ok(!match(Isnt, "paris", "París"), "Isnt should ignore diacritics");
++  Assert.ok(
++    match(BeginsWith, "paris", "París en mayo"),
++    "BeginsWith should ignore diacritics"
++  );
++  Assert.ok(
++    match(EndsWith, "paris", "Vacaciones en París"),
++    "EndsWith should ignore diacritics"
++  );
++  Assert.ok(
++    !match(DoesntContain, "paris", "Vacaciones en París"),
++    "DoesntContain should ignore diacritics"
++  );
++
++  Assert.ok(!match(Is, "parís", "Paris"), "Is should honour a typed diacritic");
++  Assert.ok(
++    match(Isnt, "parís", "Paris"),
++    "Isnt should honour a typed diacritic"
++  );
++});
++
++add_task(function testCombiningMarks() {
++  Services.prefs.setIntPref("mail.matchdiacritics", AUTO);
++
++  // Decomposed (NFD) text must fold the same way as precomposed (NFC) text.
++  Assert.ok(
++    match(Contains, "paris", "Vacaciones en Pari\u0301s"),
++    "'paris' should find decomposed 'Par\u00eds'"
++  );
++  Assert.ok(
++    match(Contains, "paris", "Vacaciones en Par\u00eds"),
++    "'paris' should find precomposed 'Par\u00eds'"
++  );
++});
++
++add_task(function testNeedleThatFoldsToNothing() {
++  // A term of only combining marks folds to the empty string, so once
++  // diacritics are ignored the empty-needle guards in MatchString decide the
++  // result. In auto mode such a term counts as accented and stays exact.
++  Services.prefs.setIntPref("mail.matchdiacritics", NEVER);
++
++  Assert.ok(
++    !match(Contains, "\u0301", "Vacaciones en Par\u00eds"),
++    "a term of only combining marks should not match everything"
++  );
++  Assert.ok(
++    match(DoesntContain, "\u0301", "Vacaciones en Par\u00eds"),
++    "DoesntContain with a term of only combining marks should always match"
++  );
++});
++
++add_task(function testAsciiFallbacks() {
++  Services.prefs.setIntPref("mail.matchdiacritics", AUTO);
++
++  // Letters with a single-character ASCII fallback fold to it.
++  Assert.ok(match(Contains, "sorensen", "Sørensen"), "'o' should find 'ø'");
++  Assert.ok(match(Contains, "lodz", "Łódź"), "'l' should find 'Ł'");
++  Assert.ok(
++    !match(Contains, "Sørensen", "Sorensen"),
++    "'ø' should not find 'o' in auto mode"
++  );
++
++  // Letters whose fallback is longer than one character are left alone,
++  // because folding them would change the length of the string.
++  Assert.ok(!match(Contains, "aegir", "Ægir"), "'ae' should not find 'Æ'");
++});
++
++registerCleanupFunction(function () {
++  Services.prefs.clearUserPref("mail.matchdiacritics");
++});
+diff --git a/mailnews/search/test/unit/xpcshell.toml b/mailnews/search/test/unit/xpcshell.toml
+--- a/mailnews/search/test/unit/xpcshell.toml
++++ b/mailnews/search/test/unit/xpcshell.toml
+@@ -33,8 +33,10 @@ tags = [
+ ["test_searchChaining.js"]
+ 
+ ["test_searchCustomTerm.js"]
+ 
++["test_searchDiacritics.js"]
++
+ ["test_searchJunk.js"]
+ 
+ ["test_searchLocalizationStrings.js"]
+ 
