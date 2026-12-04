@@ -1,0 +1,87 @@
+# HG changeset patch
+# User Jan-Niklas Jaeschke <jjaschke@mozilla.com>
+# Date 1796392970 -7200
+# Node ID 736c940d740a63be32b82782aaf23aef604debe6
+# Parent  d5dffae0be8757ac656349236295e5a43ef90640
+Bug 1997829 - Strip diacritics from nsFind patterns in linear time. r=emilio
+
+Differential Revision: https://phabricator.services.mozilla.com/D330777
+
+diff --git a/intl/unicharutil/util/nsUnicharUtils.cpp b/intl/unicharutil/util/nsUnicharUtils.cpp
+--- a/intl/unicharutil/util/nsUnicharUtils.cpp
++++ b/intl/unicharutil/util/nsUnicharUtils.cpp
+@@ -170,29 +170,28 @@ uint32_t ToNaked(uint32_t aChar) {
+   return mozilla::unicode::GetNaked(aChar);
+ }
+ 
+ void ToNaked(nsAString& aString) {
+-  uint32_t i = 0;
+-  while (i < aString.Length()) {
+-    uint32_t ch = aString[i];
+-    if (i < aString.Length() - 1 && NS_IS_SURROGATE_PAIR(ch, aString[i + 1])) {
+-      ch = SURROGATE_TO_UCS4(ch, aString[i + 1]);
+-      if (mozilla::unicode::IsCombiningDiacritic(ch)) {
+-        aString.Cut(i, 2);
+-      } else {
++  char16_t* const buf = aString.BeginWriting();
++  const uint32_t len = aString.Length();
++  uint32_t out = 0;
++  for (uint32_t pos = 0; pos < len; pos++) {
++    uint32_t ch = buf[pos];
++    if (pos < len - 1 && NS_IS_SURROGATE_PAIR(ch, buf[pos + 1])) {
++      ch = SURROGATE_TO_UCS4(ch, buf[++pos]);
++      if (!mozilla::unicode::IsCombiningDiacritic(ch)) {
+         ch = mozilla::unicode::GetNaked(ch);
+         NS_ASSERTION(!IS_IN_BMP(ch), "stripping crossed BMP/SMP boundary!");
+-        aString.Replace(i++, 1, H_SURROGATE(ch));
+-        aString.Replace(i++, 1, L_SURROGATE(ch));
++        buf[out++] = H_SURROGATE(ch);
++        buf[out++] = L_SURROGATE(ch);
+       }
+       continue;
+     }
+-    if (mozilla::unicode::IsCombiningDiacritic(ch)) {
+-      aString.Cut(i, 1);
+-    } else {
+-      aString.Replace(i++, 1, ToNaked(ch));
++    if (!mozilla::unicode::IsCombiningDiacritic(ch)) {
++      buf[out++] = ToNaked(ch);
+     }
+   }
++  aString.SetLength(out);
+ }
+ 
+ int32_t nsCaseInsensitiveStringComparator(const char16_t* lhs,
+                                           const char16_t* rhs, size_t lLength,
+diff --git a/toolkit/components/find/test/mochitest/test_nsFind.html b/toolkit/components/find/test/mochitest/test_nsFind.html
+--- a/toolkit/components/find/test/mochitest/test_nsFind.html
++++ b/toolkit/components/find/test/mochitest/test_nsFind.html
+@@ -110,8 +110,28 @@ async function runTests() {
+   searchValue = "東京駅"
+   retRange = rf.Find(searchValue, searchRange, startPt, endPt);
+   ok(retRange, "\"" + searchValue + "\" not found");
+ 
++  searchValue = "\u0303guahe";
++  retRange = rf.Find(searchValue, searchRange, startPt, endPt);
++  ok(retRange, "\"" + searchValue + "\" not found (leading diacritic)");
++
++  searchValue = "guahe\u0301";
++  retRange = rf.Find(searchValue, searchRange, startPt, endPt);
++  ok(retRange, "\"" + searchValue + "\" not found (trailing diacritic)");
++
++  searchValue = "g\u0303\u0301uahe";
++  retRange = rf.Find(searchValue, searchRange, startPt, endPt);
++  ok(retRange, "\"" + searchValue + "\" not found (consecutive diacritics)");
++
++  searchValue = "\u{110AB}";
++  retRange = rf.Find(searchValue, searchRange, startPt, endPt);
++  ok(retRange, "\"" + searchValue + "\" not found (non-BMP base char)");
++
++  searchValue = "\u{110A5}\u{110BA}";
++  retRange = rf.Find(searchValue, searchRange, startPt, endPt);
++  ok(retRange, "\"" + searchValue + "\" not found (non-BMP diacritic)");
++
+   rf.matchDiacritics = true;
+ 
+   searchValue = "λογος";
+   retRange = rf.Find(searchValue, searchRange, startPt, endPt);
