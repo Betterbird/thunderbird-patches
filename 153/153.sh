@@ -1,8 +1,8 @@
 #!/bin/sh
 MOZILLA_REPO=https://hg.mozilla.org/releases/mozilla-esr153/
-MOZILLA_REV=44242c0bf7eef0918a458568730d8e36022e0743
+MOZILLA_REV=f358a201fbf6d2eac0fbb60c7b3cc5a44a864fc2
 COMM_REPO=https://hg.mozilla.org/releases/comm-esr153/
-COMM_REV=da019ff9a3695066decd0d729757354461f2aee7
+COMM_REV=16ddfda035f3c92616ef86964ac86aefe9971e39
 RUST_VER=1.95.0
 MOZ="-moz"
 MOZU="-moz"
