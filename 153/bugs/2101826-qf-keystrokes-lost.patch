@@ -1,0 +1,102 @@
+# HG changeset patch
+# User Betterbird <betterbird@betterbird.eu>
+# Parent  1b9e640ef14f15e14b953210ea647a212bb6410d
+Bug 2101826 - Don't wipe Quick Filter input typed while the view is being rebuilt.
+
+When the view is rebuilt after a search (for example when clearing the search
+terms and restoring the full view), quickFilterBar.onMessagesChanged() calls
+reflectFiltererState(). MessageTextFilter.reflectInDOM() saw that the text
+filter state was empty and called reset() on the search bar, wiping text the
+user had just typed but which had not been applied to the filter state yet
+(the search bar only fires its "autocomplete" event 250 ms after the last
+keystroke). Also reset() fires an "autocomplete" event with the now empty
+value, committing the empty state and cancelling the pending debounce timer.
+
+Use overrideSearchTerm() instead. It leaves the input alone while the user
+is typing (focused with a non-empty value), so the pending "autocomplete"
+event can apply the new text and start a new search. A stale value is still
+cleared when the input no longer has focus (folder change, reset command,
+escape).
+
+## Analysis
+
+Bug: Keystrokes lost in Quick Filter input under certain circumstances.
+
+Repro: In a folder with many messages, do a total QF search, type "df",
+press backspace twice while the search is running, then type "d" while the
+full view is being regenerated. Result: "d" is erased, the box is left
+empty and the full view is shown. Depending on timing, sometimes the new
+search for "d" is started.
+
+### The chain of events
+
+1. Type "df". The search-bar widget debounces input events by 250 ms
+   (#inputTimeout) and then fires an "autocomplete" event with the current
+   value. quickFilterBar._bindUI() routes that to
+   MessageTextFilter.onCommand(), which sets state.text = "df", calls
+   deferredUpdateSearch() and eventually updateSearch(), which sets
+   gViewWrapper.search.userTerms and starts the search
+   (SearchSpec.userTerms -> DBViewWrapper._applyViewChanges()).
+2. Backspace twice. The DOM input is now empty, but state.text is only
+   updated when "autocomplete" fires 250 ms later. It then sets
+   state.text = "" and updateSearch() sets userTerms = null, which
+   interrupts the running search and rebuilds the view to restore the
+   full view.
+3. While the view is being rebuilt (this can be asynchronous when the
+   folder is still loading), the user types "d". The DOM input now holds
+   "d", but state.text is still "" because the 250 ms debounce has not
+   fired yet.
+4. The view build finishes: DBViewWrapperListener.onMessagesLoaded()
+   (mailCommon.js) calls quickFilterBar.onMessagesChanged(), which calls
+   reflectFiltererState(). MessageTextFilter.reflectInDOM() sees
+   aFilterValue.text == "" and calls aNode.reset(). reset() empties the
+   input (wiping the "d"), cancels the pending debounce timer and fires
+   an "autocomplete" event with the empty value, which commits the empty
+   state. The box is left empty and the full view remains.
+
+This also explains why the search for "d" is sometimes started: if the
+"autocomplete" event for "d" fires before onMessagesLoaded() runs,
+state.text is already "d" and reflectInDOM() does not clear the input.
+
+### The fix
+
+mail/modules/QuickFilterManager.sys.mjs, MessageTextFilter.reflectInDOM():
+
+  // Propagate a cleared text filter to the search bar input. Use
+  // overrideSearchTerm() instead of reset() so text the user is currently
+  // typing, but which hasn't been applied to the state yet (the search bar
+  // debounces its "autocomplete" event by 250ms), is not wiped.
+  const desiredValue = aFilterValue.text || "";
+  if (!desiredValue) {
+    aNode.overrideSearchTerm("");
+  }
+
+overrideSearchTerm() (search-bar.mjs) does nothing while the user is
+typing (input focused with a non-empty value), so the pending
+"autocomplete" event applies the typed text and starts the new search.
+A stale committed value is still cleared when the input no longer has
+focus, which covers the folder change, reset command and escape paths
+(in all of these focus is outside the search box; for escape the widget
+clears itself).
+
+diff --git a/mail/modules/QuickFilterManager.sys.mjs b/mail/modules/QuickFilterManager.sys.mjs
+--- a/mail/modules/QuickFilterManager.sys.mjs
++++ b/mail/modules/QuickFilterManager.sys.mjs
+@@ -1426,12 +1426,15 @@ export var MessageTextFilter = {
+     if (panel.state != "closed") {
+       panel.hidePopup();
+     }
+ 
+-    // Propagate a cleared text filter to the search bar input.
++    // Propagate a cleared text filter to the search bar input. Use
++    // overrideSearchTerm() instead of reset() so text the user is currently
++    // typing, but which hasn't been applied to the state yet (the search bar
++    // debounces its "autocomplete" event by 250ms), is not wiped.
+     const desiredValue = aFilterValue.text || "";
+     if (!desiredValue) {
+-      aNode.reset();
++      aNode.overrideSearchTerm("");
+     }
+ 
+     // Update our expanded filters buttons.
+     const states = aFilterValue.states;
