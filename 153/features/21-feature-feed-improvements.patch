@@ -3,7 +3,7 @@
 # Date 1795461532 -7200
 #      Sat Nov 07 18:04:19 2026 +0200
 # Node ID 864985f47c1a9f7739f5b7e70a51a2a0706d6df5
-# Parent  8fdc1dd6cd4d119ccf6ece0bfd20b9a97a40fafd
+# Parent  b09f3a01d7eacb7e2b422ff82e97193ea146754c
 Fix feed vandalization - make logging useful again
 * * *
 Fix feed vandalization, Part I - folder/icon css
@@ -286,6 +286,11 @@ Remove two items from previous update:
 3. Fix progress meter in subscribe dialog, implement meter for opml import.
 4. Remove runtime account cache on account delete, otherwise trouble creating new account
    without a restart.
+* * *
+Feed Enhancement
+1. Add an IMAP reserved style keyword $feedmsg on message store
+- retained after folder repair
+- not reliant on message X-MOZ headers
 
 diff --git a/mail/base/content/SearchDialog.js b/mail/base/content/SearchDialog.js
 --- a/mail/base/content/SearchDialog.js
@@ -2370,7 +2375,7 @@ diff --git a/mailnews/extensions/newsblog/FeedItem.sys.mjs b/mailnews/extensions
          source += enclosure.convertToAttachment(boundaryID);
        });
  
-@@ -305,18 +357,14 @@ FeedItem.prototype = {
+@@ -305,31 +357,74 @@ FeedItem.prototype = {
        source +=
          "Content-Type: text/html; charset=" +
          this.characterSet +
@@ -2393,7 +2398,23 @@ diff --git a/mailnews/extensions/newsblog/FeedItem.sys.mjs b/mailnews/extensions
      // Get the folder and database storing the feed's messages and headers.
      const folder = this.feed.folder.QueryInterface(Ci.nsIMsgLocalMailFolder);
      const msgFolder = folder.QueryInterface(Ci.nsIMsgFolder);
-@@ -328,8 +376,44 @@ FeedItem.prototype = {
+     msgFolder.gettingNewMessages = true;
++    let msgHdr;
+     try {
+-      folder.addMessage(MailStringUtils.stringToByteString(source));
++      msgHdr = folder.addMessage(MailStringUtils.stringToByteString(source));
++      if (msgHdr) {
++        // The FeedMsg flag is unreliable for IMAP and must be accomodated by
++        // header spoofing workarounds. Use an IMAP reserved keyword (RFC 9979)
++        // style value $feedmsg.
++        // Depending on filter processing, msgHdr may be gone, but need to test
++        // due to Bug 2101628.
++        msgFolder.addKeywordsToMessages([msgHdr], "$feedmsg");
++      }
++    } catch (ex) {
++      this.feed.addLog("error", `writeToFolder: ${ex}`);
+     } finally {
+       msgFolder.gettingNewMessages = false;
      }
    },
  
@@ -2438,7 +2459,7 @@ diff --git a/mailnews/extensions/newsblog/FeedItem.sys.mjs b/mailnews/extensions
     * like From or Keywords. In the case of a longer than RFC5322 recommended
     * line length, create multiple folded lines (easier to parse than multiple
     * headers).
-@@ -416,16 +500,211 @@ FeedItem.prototype = {
+@@ -416,16 +511,211 @@ FeedItem.prototype = {
  
      return [...keys];
    },
@@ -9150,7 +9171,7 @@ diff --git a/mailnews/extensions/newsblog/newsblogOverlay.js b/mailnews/extensio
  
    /**
     * How to load message on open (enter/dbl click in threadpane, contextmenu).
-@@ -57,35 +69,201 @@ var FeedMessageHandler = {
+@@ -57,35 +69,206 @@ var FeedMessageHandler = {
    set onOpenPref(val) {
      Services.prefs.setIntPref("rss.show.content-base", val);
    },
@@ -9173,16 +9194,21 @@ diff --git a/mailnews/extensions/newsblog/newsblogOverlay.js b/mailnews/extensio
 +
 +      FeedMessageHandler.linkifySubject();
 +
-+      const isFeedMsg = FeedUtils.isFeedMessage(gMessage);
-+      // IMAP folder messages, upon folder repair, will lose flags.
-+      // TODO: We cannot use content-description as a trusted indicator for the
-+      // FeedMsg flag since it can be spoofed.
-+      //const contentDescriptionValue =
-+      //  window.currentHeaderData["content-description"]?.headerValue;
-+      //if (contentDescriptionValue?.includes("feed-message") && !isFeedMsg) {
-+      //  gMessage.orFlags(Ci.nsMsgMessageFlags.FeedMsg);
-+      //  isFeedMsg = true;
-+      //}
++      let isFeedMsg = FeedUtils.isFeedMessage(gMessage);
++      // IMAP folder messages, upon folder repair, will lose flags like FeedMsg.
++      // However, the keyword $feedmsg, added on message store, will
++      // be retained by IMAP servers supporting custom keywords on copy/move
++      // to IMAP. Set the flag based on this reserved keyword style value.
++      if (!isFeedMsg) {
++        const hasFeedMsg = gMessage
++          ?.getStringProperty("keywords")
++          .split(" ")
++          .some(keyword => keyword.toLowerCase() == "$feedmsg");
++        if (hasFeedMsg) {
++          gMessage.orFlags(Ci.nsMsgMessageFlags.FeedMsg);
++          isFeedMsg = true;
++        }
++      }
 +      document
 +        .getElementById("singleMessage")
 +        ?.toggleAttribute("feedmsg", isFeedMsg);
@@ -9368,7 +9394,7 @@ diff --git a/mailnews/extensions/newsblog/newsblogOverlay.js b/mailnews/extensio
      switch (this.onSelectPref) {
        case this.kSelectOverrideWebPage:
          showSummary = false;
-@@ -93,16 +271,19 @@ var FeedMessageHandler = {
+@@ -93,16 +276,19 @@ var FeedMessageHandler = {
        case this.kSelectOverrideSummary:
          showSummary = true;
          break;
@@ -9392,7 +9418,7 @@ diff --git a/mailnews/extensions/newsblog/newsblogOverlay.js b/mailnews/extensio
          for (const sub of ds.data) {
            if (sub.destFolder == folder.URI) {
              showSummary = sub.quickMode;
-@@ -112,222 +293,548 @@ var FeedMessageHandler = {
+@@ -112,222 +298,548 @@ var FeedMessageHandler = {
          break;
        }
      }
