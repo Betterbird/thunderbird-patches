@@ -1,0 +1,170 @@
+
+# HG changeset patch
+# User Welpy-cw <58345540+Welpy-cw@users.noreply.github.com>
+# Date 1796306141 0
+# Node ID 19ca2eb3a1b820510ef162cf6f8aae044265ff23
+# Parent  366ebfe52c99aecf461b1bcf62b08fdef567954f
+Bug 2085533 - Reject OS folder drags consistently in compose. r=mkmelin
+
+Reject native-file drags with no valid attachments, including OS directories.
+Cancel the dragover event so that neither the recipient input nor the HTML
+editor accepts the drop, and set the drop effect to show that dropping is not
+allowed.
+
+Test that dragging a directory over the recipient input and the HTML message
+body shows that dropping is not allowed and attaches nothing.
+
+Analysis by Helge Hüttenlechner from https://bugzilla.mozilla.org/show_bug.cgi?id=2085533#c2
+
+Differential Revision: https://phabricator.services.mozilla.com/D343174
+
+
+diff --git a/mail/components/compose/content/MsgComposeCommands.js b/mail/components/compose/content/MsgComposeCommands.js
+--- a/mail/components/compose/content/MsgComposeCommands.js
++++ b/mail/components/compose/content/MsgComposeCommands.js
+@@ -10460,16 +10460,25 @@ var envelopeDragObserver = {
+           .getElementById("addInline")
+           .classList.toggle(
+             "hidden",
+             !gIsValidInline &&
+               (!event.dataTransfer.files.length ||
+                 this.isNotDraggingOnlyImages(event.dataTransfer) ||
+                 !gMsgCompose.composeHTML)
+           );
++      } else if (
++        event.dataTransfer.mozTypesAt(0).contains("application/x-moz-file")
++      ) {
++        // Refuse native files that cannot be attached, such as directories.
++        // Cancel the event so that the editor does not handle the drop, and
++        // set `dropEffect` to show that dropping is not allowed.
++        event.preventDefault();
++        event.stopPropagation();
++        event.dataTransfer.dropEffect = "none";
+       }
+     }
+ 
+     this.detectHoveredOverlay(event.target.id);
+   },
+ 
+   onDragLeave() {
+     // Set the variable to false as a drag leave event was triggered.
+diff --git a/mail/test/browser/composition/browser_attachmentDragDrop.js b/mail/test/browser/composition/browser_attachmentDragDrop.js
+--- a/mail/test/browser/composition/browser_attachmentDragDrop.js
++++ b/mail/test/browser/composition/browser_attachmentDragDrop.js
+@@ -235,59 +235,79 @@ add_task(async function test_text_file_d
+     [[{ type: "application/x-moz-file", data: file }]],
+     "text"
+   );
+ 
+   await close_compose_window(cwc);
+ });
+ 
+ /**
+- * Test that a directory can't be dropped into the message compose window.
++ * Test that a directory can't be dropped on the recipient input or the HTML
++ * message body.
+  */
+-add_task(async function test_directory_drag_and_drop() {
+-  const file = new FileUtils.File(getTestFilePath("data"));
++add_task(async function test_directoryDragAndDrop() {
++  const directory = new FileUtils.File(getTestFilePath("data"));
++  const dragData = [[{ type: "application/x-moz-file", data: directory }]];
+   const cwc = await open_compose_new_mail();
++  registerCleanupFunction(async () => {
++    if (!cwc.closed) {
++      await close_compose_window(cwc);
++    }
++  });
++  Assert.ok(cwc.gMsgCompose.composeHTML, "The composer should use HTML");
+ 
+-  const dragOverTarget = getDragOverTarget(cwc);
+-  const dragData = [[{ type: "application/x-moz-file", data: file }]];
+-  const dropEffect = "move";
+-  const dropTarget = getDropTarget(cwc);
++  const body =
++    cwc.document.getElementById("messageEditor").contentDocument.body;
++  const targets = [cwc.document.getElementById("toAddrInput"), body];
++  for (const target of targets) {
++    info(`Dragging a directory over ${target.id || target.localName}`);
++    let dragOverEvent;
++    target.addEventListener(
++      "dragover",
++      event => {
++        dragOverEvent = event;
++      },
++      { capture: true, once: true }
++    );
+ 
+-  initDragSession(cwc, dragData, dropEffect);
+-  const [result, dataTransfer] = EventUtils.synthesizeDragOver(
+-    dragOverTarget,
+-    dragOverTarget,
+-    dragData,
+-    dropEffect,
+-    cwc
+-  );
+-  // Give the attachment overlay some time to incorrectly appear.
+-  // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+-  await new Promise(resolve => setTimeout(resolve, 500));
+-  Assert.ok(
+-    !dropTarget.classList.contains("show"),
+-    "The attachment overlay should not appear."
+-  );
++    const session = initDragSession(cwc, dragData, "move");
++    try {
++      const [result] = EventUtils.synthesizeDragOver(
++        getDragOverTarget(cwc),
++        target,
++        dragData,
++        "move",
++        cwc,
++        target.documentGlobal
++      );
++      Assert.ok(dragOverEvent, "The target should receive a dragover event");
++      Assert.equal(
++        dragOverEvent.dataTransfer.dropEffect,
++        "none",
++        "Dragging a directory should show that dropping is not allowed"
++      );
++      Assert.equal(
++        EventUtils.synthesizeDropAfterDragOver(
++          result,
++          dragOverEvent.dataTransfer,
++          target,
++          target.documentGlobal
++        ),
++        "none",
++        "Dropping a directory should have no effect"
++      );
++    } finally {
++      session.endDragSession(true);
++    }
++  }
+ 
+   Assert.equal(
+-    EventUtils.synthesizeDropAfterDragOver(
+-      result,
+-      dataTransfer,
+-      dragOverTarget,
+-      cwc
+-    ),
+-    "none",
+-    "Dropping an operating system folder should have no effect."
+-  );
+-  dragService.getCurrentSession().endDragSession(true);
+-
+-  Assert.equal(
+-    cwc.document.getElementById("attachmentBucket").itemCount,
++    cwc.gAttachmentBucket.itemCount,
+     0,
+-    "Nothing should have been attached."
++    "Nothing should have been attached"
+   );
+ 
+   await close_compose_window(cwc);
+ });
+ 
+ add_task(async function test_message_drag() {
+   const folder = await create_folder("dragondrop");
+   const subject = "Dragons don't drop from the sky";
+

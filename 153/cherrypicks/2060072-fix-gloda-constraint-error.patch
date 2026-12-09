@@ -1,0 +1,101 @@
+
+# HG changeset patch
+# User Max Emig <mozilla@emigm.ax>
+# Date 1796414227 0
+# Node ID 485c19624fdf56aa36f1331b20558c0fb846ad64
+# Parent  e69de988f92dcbf9e556ee373994dde83ca7bb8d
+Bug 2060072 - Clean up Gloda conversation fulltext rows together with their conversation. r=mkmelin
+
+Based on https://github.com/Betterbird/thunderbird-patches/blob/main/153/bugs/2060072-fix-gloda-constraint-error.patch
+
+Differential Revision: https://phabricator.services.mozilla.com/D348977
+
+
+diff --git a/mailnews/db/gloda/modules/GlodaDatastore.sys.mjs b/mailnews/db/gloda/modules/GlodaDatastore.sys.mjs
+--- a/mailnews/db/gloda/modules/GlodaDatastore.sys.mjs
++++ b/mailnews/db/gloda/modules/GlodaDatastore.sys.mjs
+@@ -527,16 +527,21 @@ function ExplainedStatementWrapper(
+ ) {
+   this.real = aRealStatement;
+   this.explain = aExplainStatement;
+   this.sqlString = aSQLString;
+   this.explainHandler = aExplainHandler;
+   this.done = false;
+ }
+ ExplainedStatementWrapper.prototype = {
++  // Pass escapeStringForLIKE to the real statement when explainToPath is
++  // enabled.
++  escapeStringForLIKE(aValue, aEscapeChar) {
++    return this.real.escapeStringForLIKE(aValue, aEscapeChar);
++  },
+   bindByIndex(aColIndex, aValue) {
+     this.real.bindByIndex(aColIndex, aValue);
+     if (!this.done) {
+       this.explain.bindByIndex(aColIndex, aValue);
+     }
+   },
+   executeAsync(aCallback) {
+     if (!this.done) {
+@@ -2350,17 +2355,19 @@ export var GlodaDatastore = {
+               VALUES (?1, ?2, ?3, ?4)"
+     );
+     this.__defineGetter__("_insertConversationStatement", () => statement);
+     return this._insertConversationStatement;
+   },
+ 
+   get _insertConversationTextStatement() {
+     const statement = this._createAsyncStatement(
+-      "INSERT INTO conversationsText (docid, subject) \
++      // We use REPLACE for leftovers from before bug 2060072, when deleting a
++      // conversation left its fulltext row behind.
++      "INSERT OR REPLACE INTO conversationsText (docid, subject) \
+               VALUES (?1, ?2)"
+     );
+     this.__defineGetter__("_insertConversationTextStatement", () => statement);
+     return this._insertConversationTextStatement;
+   },
+ 
+   /**
+    * Asynchronously create a conversation.
+@@ -2406,24 +2413,40 @@ export var GlodaDatastore = {
+   get _deleteConversationByIDStatement() {
+     const statement = this._createAsyncStatement(
+       "DELETE FROM conversations WHERE id = ?1"
+     );
+     this.__defineGetter__("_deleteConversationByIDStatement", () => statement);
+     return this._deleteConversationByIDStatement;
+   },
+ 
++  get _deleteConversationTextByIDStatement() {
++    const statement = this._createAsyncStatement(
++      "DELETE FROM conversationsText WHERE docid = ?1"
++    );
++    this.__defineGetter__(
++      "_deleteConversationTextByIDStatement",
++      () => statement
++    );
++    return this._deleteConversationTextByIDStatement;
++  },
++
+   /**
+    * Asynchronously delete a conversation given its ID.
+    */
+   deleteConversationByID(aConversationID) {
+     const dcbids = this._deleteConversationByIDStatement;
+     dcbids.bindByIndex(0, aConversationID);
+     dcbids.executeAsync(this.trackAsync());
+ 
++    // Prevent leaving the orphaned fulltext row behind.
++    const dctbids = this._deleteConversationTextByIDStatement;
++    dctbids.bindByIndex(0, aConversationID);
++    dctbids.executeAsync(this.trackAsync());
++
+     GlodaCollectionManager.itemsDeleted(GlodaConversation.prototype.NOUN_ID, [
+       aConversationID,
+     ]);
+   },
+ 
+   _conversationFromRow(aStmt) {
+     let oldestMessageDate, newestMessageDate;
+     if (aStmt.getTypeOfIndex(2) == Ci.mozIStorageValueArray.VALUE_TYPE_NULL) {
+
