@@ -1,0 +1,363 @@
+# HG changeset patch
+# User alta88@fixall.com
+# Date 1797110040 -7200
+#      Sat Nov 21 12:09:34 2026 -0700
+# Node ID b61e25f3ad4c201fa95e1f61fc9a4829424f107d
+# Parent  fce1c72b216585239de11c5dbf0a7e6d5889c4dd
+Feed Enhancements
+1. Normalize messageId for feedItems key
+  - ensure no one time dupes this time.
+  - preliminary to addressing Bug 1556600
+2. Extend atom threading extension handling to rss2 feeds.
+3. Use Set for json too.
+
+diff --git a/mailnews/extensions/newsblog/Feed.sys.mjs b/mailnews/extensions/newsblog/Feed.sys.mjs
+--- a/mailnews/extensions/newsblog/Feed.sys.mjs
++++ b/mailnews/extensions/newsblog/Feed.sys.mjs
+@@ -595,16 +595,19 @@ Feed.prototype = {
+    * @returns {void}
+    */
+   invalidateItems() {
+     const ds = lazy.FeedUtils.getItemsDS(this.server);
++    let count = 0;
+     this.addLog("groupCollapsed", `invalidateItems: for feed ${this.url}`);
+     for (const id in ds.data) {
+       const item = ds.data[id];
+       if (item.feedURLs.includes(this.url)) {
+         item.valid = false;
++        count++;
+         this.addLog("log", `invalidateItems: item ${id}`);
+       }
+     }
++    this.addLog("log", `invalidateItems: invalidated ${count} item(s)`);
+     this.addLog("groupEnd", `invalidateItems: for feed ${this.url}`);
+     ds.saveSoon();
+   },
+ 
+diff --git a/mailnews/extensions/newsblog/FeedItem.sys.mjs b/mailnews/extensions/newsblog/FeedItem.sys.mjs
+--- a/mailnews/extensions/newsblog/FeedItem.sys.mjs
++++ b/mailnews/extensions/newsblog/FeedItem.sys.mjs
+@@ -120,29 +120,57 @@ FeedItem.prototype = {
+   get identity() {
+     return this.feed.name + ": " + this.title + " (" + this.id + ")";
+   },
+ 
++  get messageID() {
++    if (this._messageID) {
++      return this._messageID;
++    }
++
++    return (this._messageID = this.normalizeMessageID(this.id));
++  },
++
+   /**
+-   * Sanitize to RFC5322 dot-atom string. Generate a uuid if no messageID.
+-   * https://datatracker.ietf.org/doc/html/rfc5322#section-3.2.3
++   * Sanitize to RFC2822 dot-atom-text.
++   * https://datatracker.ietf.org/doc/html/rfc2822#section-3.6.4
+    *
+    * This value is stored as the Message-Id (and References and In-Reply-To
+    * headers for threading cases) and used as the key for the already seen
+    * item in feedItems.json.
+    *
+-   * @param {string} messageID - Raw string.
++   * @param {string} id - Raw string.
+    *
+    * @returns {string} - Sanitized string.
+    */
+-  normalizeMessageID(messageID) {
+-    // Escape occurrences of message ID meta characters <, >, and @, as well
+-    // as whitespace and the escape character % itself.
++  normalizeMessageID(id) {
++    this.feed.addLog("log", `normalizeMessageID: raw id - ${id}`);
++    let messageID = id;
++    // The parser will always generate an id; either it's given by the publisher
++    // or derived from content. There is no guarantee the id is unique/useful
++    // especially for rss2.
++    // Many feed item id/guid will be a link. If not, prepend the feed url to
++    // the parser derived id.
++    if (!messageID.match("http[s]?://")) {
++      messageID = `${this.feed.url}-${messageID}`;
++    }
++    // 1. Remove invalid chars.
++    // 2. Compress spaces to "_".
++    // 3. Remove non spec chars, except for @ : and note that < and > are
++    //    additional to message-Id per RFC.
++    // 4. Encode all other non ASCII chars.
+     messageID = messageID
+       .trim()
+-      .replace(/[%<>@\s]/g, c => encodeURIComponent(c));
+-    messageID = "<" + messageID + "@localhost.localdomain>";
++      /* eslint-disable no-control-regex */
++      .replace(/[\x00-\x1F\x7F]+/g, "")
++      .replace(/\s+/g, "_")
++      .replace(/[()<>\[\];\\,"]+/g, "")
++      .replace(/[@:%]/g, c => encodeURIComponent(c))
++      .replace(/[^\x00-\x7F]/g, c => encodeURIComponent(c));
++    /* eslint-enable no-control-regex */
+ 
+-    this.feed.addLog("log", `normalizeMessageID: ${messageID}`);
++    messageID += "@localhost.localdomain";
++
++    this.feed.addLog("log", `normalizeMessageID: normal - ${messageID}`);
+     return messageID;
+   },
+ 
+   get contentBase() {
+@@ -175,9 +203,10 @@ FeedItem.prototype = {
+         lastSeenTime: 0,
+         valid: false,
+         stored: false,
+       };
+-      ds.data[this.id] = resource;
++      // The feedItems.json entry keys are in the form of a RFC2822 Message-Id.
++      ds.data[this.messageID] = resource;
+       if (!this.content) {
+         this.feed.addLog(
+           "log",
+           `store: no content; storing <description> or <title> for item.identity ${this.identity}`
+@@ -220,21 +249,23 @@ FeedItem.prototype = {
+       return null;
+     }
+ 
+     const ds = lazy.FeedUtils.getItemsDS(server);
+-    const item = ds.data[this.id];
++    // For pre normalized keys, also get the key by just the id to prevent
++    // one time dupes; these items will age off via the invalidateItems() and
++    // removeInvalidItems() mechanism for a given feed url.
++    let id = this.messageID;
++    let item = ds.data[id];
++    if (!item) {
++      id = this.id;
++      item = ds.data[id];
++    }
+     if (!item || !item.stored) {
+-      this.feed.addLog(
+-        "log",
+-        `findStoredResource: item.id ${this.id} is not stored`
+-      );
++      this.feed.addLog("log", `findStoredResource: id ${id} is not stored`);
+       return null;
+     }
+ 
+-    this.feed.addLog(
+-      "log",
+-      `findStoredResource: item.id ${this.id} is already stored`
+-    );
++    this.feed.addLog("log", `findStoredResource: id ${id} is already stored`);
+ 
+     return item;
+   },
+ 
+@@ -278,9 +309,9 @@ FeedItem.prototype = {
+ 
+     // Support multiple authors in From.
+     const fromStr = this.createHeaderStrFromArray("From: ", this.author);
+ 
+-    const messageID = this.normalizeMessageID(this.id);
++    const messageID = this.messageID;
+ 
+     // For <updated> ATOM messages.
+     const resentHdrsStr = this.createResentHeadersStr(fromStr, messageID);
+ 
+@@ -308,11 +339,11 @@ FeedItem.prototype = {
+       "\n" +
+       "Date: " +
+       this.date +
+       "\n" +
+-      "Message-Id: " +
++      "Message-Id: <" +
+       messageID +
+-      "\n" +
++      ">\n" +
+       fromStr +
+       "MIME-Version: 1.0\n" +
+       "Subject: " +
+       this.title +
+@@ -403,9 +434,9 @@ FeedItem.prototype = {
+     );
+     const str =
+       `Resent-Date: ${this.validateDate(this.updated)}\n` +
+       `Resent-${fromStr}` +
+-      `Resent-Message-ID: ${messageID}\n`;
++      `Resent-Message-ID: <${messageID}>\n`;
+     return str;
+   },
+ 
+   /**
+@@ -415,12 +446,17 @@ FeedItem.prototype = {
+   createInReplyToHeadersStr() {
+     if (!this.inReplyTo) {
+       return "";
+     }
+-    const inReplyToMessageID = this.normalizeMessageID(this.inReplyTo);
++    this.feed.addLog("log", `createInReplyToHeadersStr: ${this.inReplyTo}`);
++    let inReplyToMessageIDs = "";
++    for (const messageID of this.inReplyTo.split(" ")) {
++      inReplyToMessageIDs += "<" + this.normalizeMessageID(messageID) + "> ";
++    }
++    inReplyToMessageIDs = inReplyToMessageIDs.trimRight();
+     const str =
+-      `References: ${inReplyToMessageID}\n` +
+-      `In-Reply-To: ${inReplyToMessageID}\n`;
++      `References: ${inReplyToMessageIDs}\n` +
++      `In-Reply-To: ${inReplyToMessageIDs}\n`;
+     return str;
+   },
+ 
+   /**
+diff --git a/mailnews/extensions/newsblog/FeedParser.sys.mjs b/mailnews/extensions/newsblog/FeedParser.sys.mjs
+--- a/mailnews/extensions/newsblog/FeedParser.sys.mjs
++++ b/mailnews/extensions/newsblog/FeedParser.sys.mjs
+@@ -373,8 +373,28 @@ FeedParser.prototype = {
+           item.enclosures.push(new lazy.FeedEnclosure(origEncUrl));
+         }
+       }
+ 
++      // Handle atom threading extension, RFC4685; see below. For rss2 also.
++      tags = this.childrenByTagNameNS(
++        itemNode,
++        lazy.FeedUtils.ATOM_THREAD_NS,
++        "in-reply-to"
++      );
++      if (tags) {
++        const tagSet = new Set();
++        for (const tag of tags) {
++          const ref = this.removeUnprintableASCII(
++            tag.getAttribute("ref")
++          ).trim();
++          if (ref) {
++            // Dupes will not be added.
++            tagSet.add(ref);
++          }
++        }
++        item.inReplyTo = Array.from(tagSet).join(" ");
++      }
++
+       // Support <category> and autotagging.
+       tags = this.childrenByTagNameNS(itemNode, nsURI, "category");
+       if (tags) {
+         const terms = new Set();
+@@ -929,17 +949,19 @@ FeedParser.prototype = {
+         lazy.FeedUtils.ATOM_THREAD_NS,
+         "in-reply-to"
+       );
+       if (tags) {
++        const tagSet = new Set();
+         for (const tag of tags) {
+           const ref = this.removeUnprintableASCII(
+             tag.getAttribute("ref")
+           ).trim();
+           if (ref) {
+-            item.inReplyTo += item.normalizeMessageID(ref) + " ";
++            // Dupes will not be added.
++            tagSet.add(ref);
+           }
+         }
+-        item.inReplyTo = item.inReplyTo.trimRight();
++        item.inReplyTo = Array.from(tagSet).join(" ");
+       }
+ 
+       // Support <category> and autotagging.
+       tags = this.childrenByTagNameNS(
+@@ -1101,22 +1123,22 @@ FeedParser.prototype = {
+ 
+       aFeed.addLog("debug", `parseAsJSON: author(s) - ${item.author}`);
+ 
+       // Handle 'attachments' (if present).
+-      const encUrls = [];
++      const encUrls = new Set();
+       if (Array.isArray(itemNode.attachments)) {
+         for (const attachment of itemNode.attachments) {
+           let url = attachment.url;
+           url = this.validLink(url);
+-          if (url && !encUrls.includes(url)) {
++          if (url && !encUrls.has(url)) {
+             const type = attachment.mime_type;
+             const length = attachment.size_in_bytes;
+             const title = attachment.title;
+             //const duration = attachment.duration_in_seconds;
+             item.enclosures.push(
+               new lazy.FeedEnclosure(url, type, length, title)
+             );
+-            encUrls.push(url);
++            encUrls.add(url);
+           }
+         }
+       }
+ 
+@@ -1124,12 +1146,14 @@ FeedParser.prototype = {
+       // Not in spec.
+ 
+       // Support 'tags' and autotagging.
+       if (Array.isArray(itemNode.tags)) {
++        const terms = new Set();
+         for (const tag of itemNode.tags) {
+           const term = tag.replace(/,/g, ";").trim();
+-          if (term && !item.keywords.includes(term)) {
++          if (term && !terms.has(term)) {
+             item.keywords.push(term);
++            terms.add(term);
+           }
+         }
+       }
+ 
+diff --git a/mailnews/extensions/newsblog/FeedUtils.sys.mjs b/mailnews/extensions/newsblog/FeedUtils.sys.mjs
+--- a/mailnews/extensions/newsblog/FeedUtils.sys.mjs
++++ b/mailnews/extensions/newsblog/FeedUtils.sys.mjs
+@@ -1720,8 +1720,55 @@ export var FeedUtils = {
+     return ds;
+   },
+ 
+   /**
++   * Remove an entry in feedItems.json corresponding to a downloaded feed
++   * article; this will allow redownload of the article.
++   *
++   * @param {nsIMsgDBHdr|nsIMsgDBHdr[]} msgHdrs - The message(s).
++   */
++  removeStoredResource(msgHdrs) {
++    if (!Array.isArray(msgHdrs)) {
++      msgHdrs = [msgHdrs];
++    }
++    for (const msgHdr of msgHdrs) {
++      const id = msgHdr?.messageId;
++      if (!this.isFeedMessage(msgHdr)) {
++        this.log.debug(`removeStoredResource: not a feed message, id ${id}`);
++        continue;
++      }
++      if (!this.isFeedFolder(msgHdr.folder)) {
++        this.log.debug(
++          `removeStoredResource: not a feed account folder for message, id ${id}`
++        );
++        continue;
++      }
++      const server = msgHdr.folder.server;
++      const ds = this.getItemsDS(server);
++      if (!ds) {
++        this.log.debug(
++          `removeStoredResource: no feedItems file found in account for message, id ${id}`
++        );
++        continue;
++      }
++
++      const item = ds?.data[id];
++      if (!item || !item.stored) {
++        this.log.debug(
++          `removeStoredResource: resource not stored for message, id ${id}`
++        );
++        continue;
++      }
++
++      delete ds.data[id];
++      ds.saveSoon();
++      this.log.debug(
++        `removeStoredResource: resource removed for message, id ${id}`
++      );
++    }
++  },
++
++  /**
+    * Dragging something from somewhere.  It may be a nice x-moz-url or from a
+    * browser or app that provides a less nice dataTransfer object in the event.
+    * Extract the url and if it passes the scheme test, try to subscribe.
+    *
