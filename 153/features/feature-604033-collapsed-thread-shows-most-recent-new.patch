@@ -1,0 +1,420 @@
+# HG changeset patch
+# User Betterbird <betterbird@betterbird.eu> and DeepSeek.
+# Date 1797117755 -7200
+# Parent  0446c752e579e66f3d650cfc817ddf8b6c7934e5
+Feature: Introduce pref mailnews.collapse_thread_to_most_recent and show most recent child in collapsed thread root. (Bug 604033)
+
+Recreated "new" after cherry-picking TB's 479969-reversed-threading.patch.
+
+Based on:
+https://github.com/Betterbird/thunderbird-patches/blob/main/153/features/feature-604033-collapsed-thread-shows-most-recent.patch
+
+Soon at:
+https://github.com/Betterbird/thunderbird-patches/blob/main/153/unused/feature-604033-collapsed-thread-shows-most-recent.patch
+
+diff --git a/mail/modules/DBViewWrapper.sys.mjs b/mail/modules/DBViewWrapper.sys.mjs
+--- a/mail/modules/DBViewWrapper.sys.mjs
++++ b/mail/modules/DBViewWrapper.sys.mjs
+@@ -76,9 +76,9 @@ var FolderNotificationHelper = {
+    *  because we are a singleton and if anyone imports us, they probably want
+    *  us for as long as their application so shall live.
+    */
+   _init() {
+-    Services.prefs.addObserver("mailnews.reversed_threading", () => {
++    const refreshWrappers = () => {
+       const wrappers = new Set([
+         ...Object.values(this._interestedWrappers).flat(),
+         ...this._curiousWrappers,
+       ]);
+@@ -86,9 +86,14 @@ var FolderNotificationHelper = {
+         if (wrapper.dbView) {
+           wrapper.refresh();
+         }
+       }
+-    });
++    };
++    Services.prefs.addObserver("mailnews.reversed_threading", refreshWrappers);
++    Services.prefs.addObserver(
++      "mailnews.collapse_thread_to_most_recent",
++      refreshWrappers
++    );
+ 
+     // register with the session for our folded loaded notifications
+     MailServices.mailSession.AddFolderListener(
+       this,
+diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.cpp
+--- a/mailnews/base/src/nsMsgDBView.cpp
++++ b/mailnews/base/src/nsMsgDBView.cpp
+@@ -2117,8 +2117,10 @@ nsMsgDBView::Open(nsIMsgFolder* folder, 
+                   nsMsgViewFlagsTypeValue viewFlags) {
+   AUTO_PROFILER_LABEL("nsMsgDBView::Open", MAILNEWS);
+   mReversedThreading =
+       mozilla::Preferences::GetBool("mailnews.reversed_threading", false);
++  mCollapseToMostRecent = mozilla::Preferences::GetBool(
++      "mailnews.collapse_thread_to_most_recent", false);
+   m_viewFlags = viewFlags;
+   m_sortOrder = sortOrder;
+   m_sortType = sortType;
+   m_folderFlags = 0;
+@@ -2599,13 +2601,13 @@ nsresult nsMsgDBView::ListCollapsedChild
+   nsresult rv = GetThreadContainingMsgHdr(msgHdr, getter_AddRefs(thread));
+   NS_ENSURE_SUCCESS(rv, rv);
+   uint32_t numChildren;
+   thread->GetNumChildren(&numChildren);
+-  uint32_t first = ReversedThreading() ? 0 : 1;
++  uint32_t first = CollapseToMostRecent() ? 0 : 1;
+   for (uint32_t i = first; i < numChildren && NS_SUCCEEDED(rv); i++) {
+     nsCOMPtr<nsIMsgDBHdr> child;
+     rv = thread->GetChildHdrAt(i, getter_AddRefs(child));
+-    if (child && (!ReversedThreading() || child != msgHdr)) {
++    if (child && (!CollapseToMostRecent() || child != msgHdr)) {
+       messageArray.AppendElement(child);
+     }
+   }
+ 
+@@ -3403,9 +3405,10 @@ nsresult nsMsgDBView::GetLongField(nsIMs
+       rv = msgHdr->GetFlags(&bits);
+       *result = !(bits & nsMsgMessageFlags::Attachment);
+       break;
+     case nsMsgViewSortType::byDate:
+-      if (ReversedThreading() && mSortThreadsByRoot) {
++      if ((ReversedThreading() || CollapseToMostRecent()) &&
++          mSortThreadsByRoot) {
+         nsCOMPtr<nsIMsgThread> thread;
+         rv = GetThreadContainingMsgHdr(msgHdr, getter_AddRefs(thread));
+         NS_ENSURE_SUCCESS(rv, rv);
+         nsCOMPtr<nsIMsgDBHdr> root;
+@@ -4428,10 +4431,11 @@ nsresult nsMsgDBView::ExpandByIndex(nsMs
+   nsCOMPtr<nsIMsgDBHdr> msgHdr;
+   nsCOMPtr<nsIMsgThread> pThread;
+   nsresult rv = GetThreadContainingIndex(index, getter_AddRefs(pThread));
+   NS_ENSURE_SUCCESS(rv, rv);
+-  if (ReversedThreading()) {
+-    // Enumerate from the canonical root before choosing the newest display row.
++  if (ReversedThreading() || CollapseToMostRecent()) {
++    // The collapsed row may display a message other than the canonical root,
++    // so enumerate from the canonical root before expanding.
+     nsCOMPtr<nsIMsgDBHdr> rootHdr;
+     GetFirstMessageHdrToDisplayInThread(pThread, getter_AddRefs(rootHdr));
+     if (rootHdr) {
+       nsMsgKey rootKey;
+@@ -4443,8 +4447,9 @@ nsresult nsMsgDBView::ExpandByIndex(nsMs
+               (flags & (MSG_VIEW_FLAG_ISTHREAD | MSG_VIEW_FLAG_HASCHILDREN));
+       m_flags[index] = flags;
+       m_levels[index] = 0;
+       SetFolder(index, rootHdr);
++      ClearHdrCache();
+     }
+   }
+   if (m_viewFlags & nsMsgViewFlagsType::kUnreadOnly) {
+     rv = ListUnreadIdsInThread(pThread, index, &numExpanded);
+@@ -4493,9 +4498,10 @@ nsresult nsMsgDBView::CollapseByIndex(ns
+     return NS_OK;
+   }
+   uint32_t numRemoved = -rowDelta;
+   if (index + 1 + numRemoved > GetSize()) return NS_MSG_MESSAGE_NOT_FOUND;
+-  if (fixRoot && ReversedThreading()) {
++  if (fixRoot && CollapseToMostRecent()) {
++    // Make the root display the most recent child.
+     nsMsgViewIndex newestIndex = index;
+     PRTime newestDate = 0;
+     for (nsMsgViewIndex i = index; i <= index + numRemoved; ++i) {
+       nsCOMPtr<nsIMsgDBHdr> hdr;
+@@ -4512,8 +4518,13 @@ nsresult nsMsgDBView::CollapseByIndex(ns
+     m_keys[index] = m_keys[newestIndex];
+     m_flags[index] = (m_flags[newestIndex] & ~MSG_VIEW_FLAGS) | viewFlags;
+     TransferFolder(newestIndex, index);
+     ClearHdrCache();
++  } else if (fixRoot && ReversedThreading()) {
++    // The expanded reversed thread row displays the newest message, so
++    // restore the canonical root for the collapsed representation.
++    rv = RestoreThreadRootAt(index);
++    NS_ENSURE_SUCCESS(rv, rv);
+   }
+   m_flags[index] |= nsMsgMessageFlags::Elided;
+   NoteChange(index, 1, nsMsgViewNotificationCode::changed);
+   RemoveRows(index + 1, numRemoved);
+@@ -5102,9 +5113,10 @@ nsresult nsMsgDBView::RebuildThreadAt(ns
+     flags |= MSG_VIEW_FLAG_HASCHILDREN | nsMsgMessageFlags::Elided;
+   }
+   InsertMsgHdrAt(index, root, key, flags, 0);
+   if (expanded && visibleCount > 1) return ExpandByIndex(index, nullptr);
+-  return SetCollapsedThreadRepresentative(index);
++  if (CollapseToMostRecent()) return SetCollapsedThreadRepresentative(index);
++  return NS_OK;
+ }
+ 
+ bool nsMsgDBView::WantsThisMessage(nsIMsgDBHdr* hdr) {
+   if (!(m_viewFlags & nsMsgViewFlagsType::kShowIgnored)) {
+@@ -5151,27 +5163,36 @@ nsresult nsMsgDBView::SetCollapsedThread
+ }
+ 
+ // Restore view representatives before changing the thread sort direction.
+ nsresult nsMsgDBView::RestoreThreadRoots(bool collapsedOnly) {
+-  if (!ReversedThreading()) return NS_OK;
++  if (!ReversedThreading() && !CollapseToMostRecent()) return NS_OK;
+   for (nsMsgViewIndex i = 0; i < GetSize(); ++i) {
+     if (!(m_flags[i] & MSG_VIEW_FLAG_ISTHREAD) ||
+         (collapsedOnly && !(m_flags[i] & nsMsgMessageFlags::Elided)))
+       continue;
+-    nsCOMPtr<nsIMsgThread> thread;
+-    nsresult rv = GetThreadContainingIndex(i, getter_AddRefs(thread));
+-    NS_ENSURE_SUCCESS(rv, rv);
+-    nsCOMPtr<nsIMsgDBHdr> root;
+-    rv = GetFirstMessageHdrToDisplayInThread(thread, getter_AddRefs(root));
++    nsresult rv = RestoreThreadRootAt(i);
+     NS_ENSURE_SUCCESS(rv, rv);
+-    NS_ENSURE_TRUE(root, NS_MSG_MESSAGE_NOT_FOUND);
+-    uint32_t flags;
+-    root->GetFlags(&flags);
+-    root->GetMessageKey(&m_keys[i]);
+-    m_flags[i] = (flags & ~MSG_VIEW_FLAGS) |
+-                 (m_flags[i] & (MSG_VIEW_FLAGS | nsMsgMessageFlags::Elided));
+-    SetFolder(i, root);
+-  }
++  }
++  return NS_OK;
++}
++
++// Restore the canonical root of the thread containing the given view index.
++nsresult nsMsgDBView::RestoreThreadRootAt(nsMsgViewIndex index) {
++  nsCOMPtr<nsIMsgThread> thread;
++  nsresult rv = GetThreadContainingIndex(index, getter_AddRefs(thread));
++  NS_ENSURE_SUCCESS(rv, rv);
++  nsCOMPtr<nsIMsgDBHdr> root;
++  rv = GetFirstMessageHdrToDisplayInThread(thread, getter_AddRefs(root));
++  NS_ENSURE_SUCCESS(rv, rv);
++  NS_ENSURE_TRUE(root, NS_MSG_MESSAGE_NOT_FOUND);
++  uint32_t flags;
++  root->GetFlags(&flags);
++  root->GetMessageKey(&m_keys[index]);
++  m_flags[index] = (flags & ~MSG_VIEW_FLAGS) |
++                   (m_flags[index] &
++                    (MSG_VIEW_FLAGS | nsMsgMessageFlags::Elided));
++  m_levels[index] = 0;
++  SetFolder(index, root);
+   ClearHdrCache();
+   return NS_OK;
+ }
+ 
+@@ -5323,9 +5344,9 @@ nsMsgViewIndex nsMsgDBView::GetThreadRoo
+   if (!msgHdr) {
+     NS_WARNING("null msgHdr parameter");
+     return nsMsgViewIndex_None;
+   }
+-  if (ReversedThreading()) {
++  if (ReversedThreading() || CollapseToMostRecent()) {
+     nsCOMPtr<nsIMsgThread> target;
+     if (NS_FAILED(GetThreadContainingMsgHdr(msgHdr, getter_AddRefs(target))))
+       return nsMsgViewIndex_None;
+     // The logical root can be hidden. Look up the thread using its insertion
+@@ -6847,8 +6868,9 @@ nsresult nsMsgDBView::CopyDBView(nsMsgDB
+   aNewMsgDBView->m_viewFlags = m_viewFlags;
+   aNewMsgDBView->m_sortOrder = m_sortOrder;
+   aNewMsgDBView->m_sortType = m_sortType;
+   aNewMsgDBView->mReversedThreading = mReversedThreading;
++  aNewMsgDBView->mCollapseToMostRecent = mCollapseToMostRecent;
+   aNewMsgDBView->m_curCustomColumn = m_curCustomColumn;
+   aNewMsgDBView->m_secondarySort = m_secondarySort;
+   aNewMsgDBView->m_secondarySortOrder = m_secondarySortOrder;
+   aNewMsgDBView->m_secondaryCustomColumn = m_secondaryCustomColumn;
+diff --git a/mailnews/base/src/nsMsgDBView.h b/mailnews/base/src/nsMsgDBView.h
+--- a/mailnews/base/src/nsMsgDBView.h
++++ b/mailnews/base/src/nsMsgDBView.h
+@@ -231,8 +231,9 @@ class nsMsgDBView : public nsIMsgDBView,
+   nsresult CollapseByIndex(nsMsgViewIndex index, uint32_t* pNumCollapsed,
+                            bool fixRoot = true);
+   nsresult ReverseThreadRows(nsMsgViewIndex rootIndex, uint32_t count);
+   nsresult RestoreThreadRoots(bool collapsedOnly = false);
++  nsresult RestoreThreadRootAt(nsMsgViewIndex index);
+   nsresult RebuildThreadAt(nsMsgViewIndex index, nsIMsgThread* thread);
+   nsresult SetCollapsedThreadRepresentative(nsMsgViewIndex index);
+   virtual bool WantsThisMessage(nsIMsgDBHdr* hdr);
+   nsresult ExpandAll();
+@@ -529,8 +530,16 @@ class nsMsgDBView : public nsIMsgDBView,
+            m_sortType == nsMsgViewSortType::byDate &&
+            m_sortOrder == nsMsgViewSortOrder::descending;
+   }
+ 
++  bool mCollapseToMostRecent = false;
++  inline bool CollapseToMostRecent() {
++    return mCollapseToMostRecent &&
++           m_viewFlags & nsMsgViewFlagsType::kThreadedDisplay &&
++           !(m_viewFlags & nsMsgViewFlagsType::kGroupBySort) &&
++           m_sortType == nsMsgViewSortType::byDate;
++  }
++
+  protected:
+   static void InitDisplayFormats();
+ 
+  private:
+diff --git a/mailnews/base/src/nsMsgSearchDBView.cpp b/mailnews/base/src/nsMsgSearchDBView.cpp
+--- a/mailnews/base/src/nsMsgSearchDBView.cpp
++++ b/mailnews/base/src/nsMsgSearchDBView.cpp
+@@ -494,9 +494,14 @@ nsresult nsMsgSearchDBView::AddHdrFromFo
+           nsresult rv = CollapseByIndex(threadIndex, &removed, false);
+           NS_ENSURE_SUCCESS(rv, rv);
+         }
+         m_flags[threadIndex] |= nsMsgMessageFlags::Elided;
+-        nsresult rv = SetCollapsedThreadRepresentative(threadIndex);
++        nsresult rv;
++        if (CollapseToMostRecent()) {
++          rv = SetCollapsedThreadRepresentative(threadIndex);
++        } else {
++          rv = RestoreThreadRootAt(threadIndex);
++        }
+         NS_ENSURE_SUCCESS(rv, rv);
+         if (moveThread) threadIndex = MoveThreadAt(threadIndex);
+         if (wasExpanded) {
+           rv = ExpandByIndex(threadIndex, nullptr);
+@@ -550,17 +555,44 @@ nsresult nsMsgSearchDBView::AddHdrFromFo
+           NoteChange(threadIndex + 1, i - threadIndex + 1,
+                      nsMsgViewNotificationCode::changed);
+         }
+       } else if (!parent) {
+-        // New parent came into collapsed thread.
+-        nsCOMPtr<nsIMsgFolder> msgFolder;
+-        msgHdr->GetFolder(getter_AddRefs(msgFolder));
+-        m_keys[threadIndex] = msgKey;
+-        m_folders.ReplaceObjectAt(msgFolder, threadIndex);
+-        m_flags[threadIndex] = msgFlags | MSG_VIEW_FLAG_ISTHREAD |
+-                               nsMsgMessageFlags::Elided |
+-                               MSG_VIEW_FLAG_HASCHILDREN;
+-        NoteChange(threadIndex, 1, nsMsgViewNotificationCode::changed);
++        // New parent came into collapsed thread. With CollapseToMostRecent,
++        // only replace the root if the new parent is the newest.
++        bool replaceRoot = !CollapseToMostRecent();
++        if (!replaceRoot) {
++          uint32_t newestMsgDate = 0, newMsgDate = 0;
++          viewThread->GetNewestMsgDate(&newestMsgDate);
++          msgHdr->GetDateInSeconds(&newMsgDate);
++          replaceRoot = newMsgDate == newestMsgDate;
++        }
++        if (replaceRoot) {
++          nsCOMPtr<nsIMsgFolder> msgFolder;
++          msgHdr->GetFolder(getter_AddRefs(msgFolder));
++          m_keys[threadIndex] = msgKey;
++          m_folders.ReplaceObjectAt(msgFolder, threadIndex);
++          m_flags[threadIndex] = msgFlags | MSG_VIEW_FLAG_ISTHREAD |
++                                 nsMsgMessageFlags::Elided |
++                                 MSG_VIEW_FLAG_HASCHILDREN;
++          NoteChange(threadIndex, 1, nsMsgViewNotificationCode::changed);
++        }
++      } else if (CollapseToMostRecent()) {
++        uint32_t newestMsgDate = 0, newMsgDate = 0;
++        viewThread->GetNewestMsgDate(&newestMsgDate);
++        msgHdr->GetDateInSeconds(&newMsgDate);
++        if (newMsgDate == newestMsgDate) {
++          uint32_t childFlags;
++          msgHdr->GetFlags(&childFlags);
++          m_keys[threadIndex] = msgKey;
++          nsCOMPtr<nsIMsgFolder> msgFolder;
++          msgHdr->GetFolder(getter_AddRefs(msgFolder));
++          m_folders.ReplaceObjectAt(msgFolder, threadIndex);
++          m_flags[threadIndex] = childFlags | nsMsgMessageFlags::Elided |
++                                 (m_flags[threadIndex] &
++                                  (MSG_VIEW_FLAG_ISTHREAD |
++                                   MSG_VIEW_FLAG_HASCHILDREN));
++          NoteChange(threadIndex, 1, nsMsgViewNotificationCode::changed);
++        }
+       }
+ 
+       if (moveThread) MoveThreadAt(threadIndex);
+     }
+diff --git a/mailnews/base/src/nsMsgThreadedDBView.cpp b/mailnews/base/src/nsMsgThreadedDBView.cpp
+--- a/mailnews/base/src/nsMsgThreadedDBView.cpp
++++ b/mailnews/base/src/nsMsgThreadedDBView.cpp
+@@ -177,9 +177,9 @@ nsresult nsMsgThreadedDBView::InitThread
+     if ((!(m_viewFlags & nsMsgViewFlagsType::kThreadedDisplay) ||
+          m_viewFlags & nsMsgViewFlagsType::kExpandAll) &&
+         msgFlags & nsMsgMessageFlags::Elided) {
+       ExpandByIndex(m_keys.Length() - 1, nullptr);
+-    } else if (ReversedThreading() && numChildren > 1) {
++    } else if (CollapseToMostRecent() && numChildren > 1) {
+       rv = SetCollapsedThreadRepresentative(m_keys.Length() - 1);
+       NS_ENSURE_SUCCESS(rv, rv);
+     }
+   }
+@@ -259,9 +259,9 @@ nsresult nsMsgThreadedDBView::SortThread
+       }
+     }
+   }
+ 
+-  if (ReversedThreading()) {
++  if (CollapseToMostRecent()) {
+     for (nsMsgViewIndex i = 0; i < GetSize(); ++i) {
+       if ((m_flags[i] & nsMsgMessageFlags::Elided) &&
+           (m_flags[i] & MSG_VIEW_FLAG_ISTHREAD)) {
+         rv = SetCollapsedThreadRepresentative(i);
+@@ -568,9 +568,9 @@ nsresult nsMsgThreadedDBView::OnNewHeade
+ 
+   // Return early if the message won't be visible in the view and won't change
+   // the order of the threads.
+   if (!isExpanded && aParentKey != nsMsgKey_None && !moveThread &&
+-      !ReversedThreading()) {
++      !(ReversedThreading() || CollapseToMostRecent())) {
+     // Update the parent thread's unread and total counts.
+     NoteChange(threadIndex, 1, nsMsgViewNotificationCode::changed);
+     return NS_OK;
+   }
+@@ -630,21 +630,21 @@ nsresult nsMsgThreadedDBView::OnNewHeade
+     nsMsgDBView::AddHdr(newHdr, &newIndex);
+   } else if (moveThread) {
+     // Chronological shift: move the root to its new sorted position.
+     nsCOMPtr<nsIMsgDBHdr> existingRoot;
+-    if (isExpanded || !ReversedThreading()) {
++    if (isExpanded || !CollapseToMostRecent()) {
+       rv = nsMsgDBView::GetMsgHdrForViewIndex(threadIndex,
+                                               getter_AddRefs(existingRoot));
+       NS_ENSURE_SUCCESS(rv, rv);
+     }
+     rv = nsMsgDBView::RemoveByIndex(threadIndex);
+     NS_ENSURE_SUCCESS(rv, rv);
+-    if (!isExpanded && ReversedThreading()) {
++    if (!isExpanded && CollapseToMostRecent()) {
+       nsMsgDBView::AddHdr(newHdr, &newIndex);
+     } else {
+       nsMsgDBView::AddHdr(existingRoot, &newIndex);
+     }
+-  } else if (!isExpanded && ReversedThreading()) {
++  } else if (!isExpanded && CollapseToMostRecent()) {
+     uint32_t newestMsgDate = 0, newMsgDate = 0;
+     threadHdr->GetNewestMsgDate(&newestMsgDate);
+     newHdr->GetDateInSeconds(&newMsgDate);
+     if (newMsgDate == newestMsgDate) {
+@@ -665,18 +665,18 @@ nsresult nsMsgThreadedDBView::OnNewHeade
+         (MSG_VIEW_FLAG_ISTHREAD | MSG_VIEW_FLAG_HASCHILDREN);
+     m_flags[targetIndex] |= nsMsgMessageFlags::Elided;
+   }
+ 
+-  if (!isExpanded && ReversedThreading()) {
++  if (!isExpanded && CollapseToMostRecent()) {
+     rv = SetCollapsedThreadRepresentative(targetIndex);
+     NS_ENSURE_SUCCESS(rv, rv);
+   }
+ 
+   // Rebuild the thread children natively from the DB.
+   if (isExpanded) {
+     m_flags[targetIndex] |= nsMsgMessageFlags::Elided;
+     ExpandByIndex(targetIndex, nullptr);
+-  } else if (ReversedThreading() && hasSelection) {
++  } else if (CollapseToMostRecent() && hasSelection) {
+     nsMsgKey representative = m_keys[targetIndex];
+     if (preservedKey == previousRepresentative) preservedKey = representative;
+     for (auto& key : preservedSelection) {
+       if (key == previousRepresentative) key = representative;
+diff --git a/mailnews/mailnews.js b/mailnews/mailnews.js
+--- a/mailnews/mailnews.js
++++ b/mailnews/mailnews.js
+@@ -105,8 +105,11 @@ pref("mailnews.sort_threads_by_root", fa
+ 
+ // Reversed threading when ordered by date descending.
+ pref("mailnews.reversed_threading", false);
+ 
++// Show most recent child in collapsed thread root.
++pref("mailnews.collapse_thread_to_most_recent", false);
++
+ // Virtual folder verbosity.
+ pref("mailnews.virtual_folders.verbose", false);
+ 
+ // default view flags for new folders
