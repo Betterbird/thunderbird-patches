@@ -1,6 +1,6 @@
 # HG changeset patch
 # User Harry <subs@tideonvfx.com>
-# Date 1797172583 -7200
+# Date 1797194334 -7200
 # Parent  c01f30695232ccd77a5b7f441ab8c0e2d3f9954f
 Bug 479969 - Add optional newest-first date-sorted threads.
 
@@ -73,7 +73,97 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
  #include "mozilla/StaticPrefs_mailnews.h"
  #include "mozilla/StaticPtr.h"
  #include "msgCore.h"
-@@ -2077,8 +2078,10 @@ NS_IMETHODIMP
+@@ -910,12 +911,14 @@ nsresult nsMsgDBView::SaveAndClearSelect
+   // Second, save the current index.
+   if (aCurrentMsgKey) {
+     int32_t currentIndex;
+     if (NS_SUCCEEDED(mTreeSelection->GetCurrentIndex(&currentIndex)) &&
+-        currentIndex >= 0 && uint32_t(currentIndex) < GetSize())
++        currentIndex >= 0 && uint32_t(currentIndex) < GetSize()) {
+       *aCurrentMsgKey = m_keys[currentIndex];
+-    else
+-      *aCurrentMsgKey = nsMsgKey_None;
++      if (mReversedThreading && GetFolders()) {
++        mSavedCurrentFolder = GetFolderForViewIndex(currentIndex);
++      }
++    }
+   }
+ 
+   // Third, get an array of view indices for the selection.
+   nsMsgViewIndexArray selection;
+@@ -927,8 +930,15 @@ nsresult nsMsgDBView::SaveAndClearSelect
+   nsMsgKey msgKey;
+   for (int32_t index = 0; index < numIndices; index++) {
+     msgKey = m_keys[selection[index]];
+     aMsgKeyArray[index] = msgKey;
++    if (mReversedThreading && GetFolders()) {
++      // RebuildView may pass back just the current key. Keep each original
++      // key with its folder even when changing the sort or threading mode.
++      mSavedMessages.AppendElement(SavedMessage{
++          msgKey,
++          nsCOMPtr<nsIMsgFolder>(GetFolderForViewIndex(selection[index]))});
++    }
+   }
+ 
+   // Clear the selection, we'll manually restore it later.
+   if (mTreeSelection) mTreeSelection->ClearSelection();
+@@ -941,34 +951,51 @@ nsresult nsMsgDBView::RestoreSelection(n
+   // We don't do anything on nested Save / Restore calls.
+   m_saveRestoreSelectionDepth--;
+   if (m_saveRestoreSelectionDepth) return NS_OK;
+ 
++  auto currentFolder = std::move(mSavedCurrentFolder);
++  auto messages = std::move(mSavedMessages);
++  auto findInFolder = [&](nsMsgKey key,
++                          nsIMsgFolder* folder) -> nsMsgViewIndex {
++    for (auto i = m_keys.IndexOf(key); i != m_keys.NoIndex;
++         i = m_keys.IndexOf(key, i + 1)) {
++      if (GetFolderForViewIndex(i) == folder) return i;
++    }
++    return nsMsgViewIndex_None;
++  };
++
+   // Don't assert.
+   if (!mTreeSelection) return NS_OK;
+ 
+   // Turn our message keys into corresponding view indices.
+-  int32_t arraySize = aMsgKeyArray.Length();
++  int32_t arraySize =
++      messages.IsEmpty() ? aMsgKeyArray.Length() : messages.Length();
+   nsMsgViewIndex currentViewPosition = nsMsgViewIndex_None;
+   nsMsgViewIndex newViewPosition = nsMsgViewIndex_None;
+ 
+   // If we are threaded, we need to do a little more work
+   // we need to find (and expand) all the threads that contain messages
+   // that we had selected before.
+-  if (m_viewFlags & nsMsgViewFlagsType::kThreadedDisplay) {
++  if (messages.IsEmpty() &&
++      (m_viewFlags & nsMsgViewFlagsType::kThreadedDisplay)) {
+     for (int32_t index = 0; index < arraySize; index++)
+       FindKey(aMsgKeyArray[index], true /* expand */);
+   }
+ 
+   for (int32_t index = 0; index < arraySize; index++) {
+-    newViewPosition = FindKey(aMsgKeyArray[index], false);
++    newViewPosition = messages.IsEmpty() ? FindKey(aMsgKeyArray[index], false)
++                                         : findInFolder(messages[index].key,
++                                                        messages[index].folder);
+     // Add the index back to the selection.
+     if (newViewPosition != nsMsgViewIndex_None)
+       mTreeSelection->ToggleSelect(newViewPosition);
+   }
+ 
+   // Make sure the currentView was preserved.
+   if (aCurrentMsgKey != nsMsgKey_None)
+-    currentViewPosition = FindKey(aCurrentMsgKey, true);
++    currentViewPosition = currentFolder
++                              ? findInFolder(aCurrentMsgKey, currentFolder)
++                              : FindKey(aCurrentMsgKey, true);
+ 
+   if (mJSTree) mJSTree->SetCurrentIndex(currentViewPosition);
+ 
+   // Make sure the current message is once again visible in the thread pane
+@@ -2077,8 +2104,10 @@ NS_IMETHODIMP
  nsMsgDBView::Open(nsIMsgFolder* folder, nsMsgViewSortTypeValue sortType,
                    nsMsgViewSortOrderValue sortOrder,
                    nsMsgViewFlagsTypeValue viewFlags) {
@@ -84,7 +174,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
    m_sortOrder = sortOrder;
    m_sortType = sortType;
  
-@@ -2557,13 +2560,14 @@ nsresult nsMsgDBView::ListCollapsedChild
+@@ -2557,13 +2586,14 @@ nsresult nsMsgDBView::ListCollapsedChild
    nsresult rv = GetThreadContainingMsgHdr(msgHdr, getter_AddRefs(thread));
    NS_ENSURE_SUCCESS(rv, rv);
    uint32_t numChildren;
@@ -104,7 +194,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
    }
  
    return rv;
-@@ -3360,8 +3364,18 @@ nsresult nsMsgDBView::GetLongField(nsIMs
+@@ -3360,8 +3390,18 @@ nsresult nsMsgDBView::GetLongField(nsIMs
        rv = msgHdr->GetFlags(&bits);
        *result = !(bits & nsMsgMessageFlags::Attachment);
        break;
@@ -123,7 +213,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
        // in the thread.
        if (m_viewFlags & nsMsgViewFlagsType::kThreadedDisplay &&
            !(m_viewFlags & nsMsgViewFlagsType::kGroupBySort) &&
-@@ -4117,8 +4131,22 @@ nsMsgViewIndex nsMsgDBView::FindKey(nsMs
+@@ -4117,8 +4157,22 @@ nsMsgViewIndex nsMsgDBView::FindKey(nsMs
        !(m_flags[retIndex] & nsMsgMessageFlags::Elided)) {
      return (nsMsgViewIndex)m_keys.IndexOf(key, retIndex + 1);
    }
@@ -146,7 +236,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
        (retIndex == nsMsgViewIndex_None ||
         m_flags[retIndex] & MSG_VIEW_FLAG_DUMMY) &&
        expand && m_db) {
-@@ -4216,12 +4244,21 @@ nsresult nsMsgDBView::ToggleExpansion(ns
+@@ -4216,12 +4270,21 @@ nsresult nsMsgDBView::ToggleExpansion(ns
    // If we add sub-thread expand collapse, this will need to be relaxed.
    if (!(flags & MSG_VIEW_FLAG_ISTHREAD) || !(flags & MSG_VIEW_FLAG_HASCHILDREN))
      return NS_MSG_MESSAGE_NOT_FOUND;
@@ -171,7 +261,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
    // If we collapse/uncollapse a thread, this changes the selected URIs.
    SelectionChangedXPCOM();
    return rv;
-@@ -4336,17 +4373,40 @@ nsresult nsMsgDBView::ExpandByIndex(nsMs
+@@ -4336,17 +4399,40 @@ nsresult nsMsgDBView::ExpandByIndex(nsMs
    nsCOMPtr<nsIMsgDBHdr> msgHdr;
    nsCOMPtr<nsIMsgThread> pThread;
    nsresult rv = GetThreadContainingIndex(index, getter_AddRefs(pThread));
@@ -214,10 +304,34 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
  
    if (pNumExpanded != nullptr) *pNumExpanded = numExpanded;
  
-@@ -4368,44 +4428,44 @@ nsresult nsMsgDBView::CollapseAll() {
+@@ -4367,45 +4453,66 @@ nsresult nsMsgDBView::CollapseAll() {
+   SelectionChangedXPCOM();
    return NS_OK;
  }
  
++// Use the same tie-breaks regardless of enumeration or display order.
++static bool PreferThreadHeader(nsIMsgDBHdr* candidate, nsIMsgDBHdr* current) {
++  if (!current) return true;
++  PRTime date = 0, currentDate = 0;
++  candidate->GetDate(&date);
++  current->GetDate(&currentDate);
++  if (date != currentDate) return date > currentDate;
++
++  nsMsgKey key = nsMsgKey_None, currentKey = nsMsgKey_None;
++  candidate->GetMessageKey(&key);
++  current->GetMessageKey(&currentKey);
++  if (key != currentKey) return key > currentKey;
++
++  nsCOMPtr<nsIMsgFolder> folder, currentFolder;
++  candidate->GetFolder(getter_AddRefs(folder));
++  current->GetFolder(getter_AddRefs(currentFolder));
++  if (!folder || !currentFolder || folder == currentFolder) return false;
++  nsAutoCString uri, currentURI;
++  folder->GetURI(uri);
++  currentFolder->GetURI(currentURI);
++  return strcmp(uri.get(), currentURI.get()) > 0;
++}
++
  nsresult nsMsgDBView::CollapseByIndex(nsMsgViewIndex index,
 -                                      uint32_t* pNumCollapsed) {
 -  nsresult rv;
@@ -248,15 +362,13 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
 +  if (index + 1 + numRemoved > GetSize()) return NS_MSG_MESSAGE_NOT_FOUND;
 +  if (fixRoot && ReversedThreading()) {
 +    nsMsgViewIndex newestIndex = index;
-+    PRTime newestDate = 0;
++    nsCOMPtr<nsIMsgDBHdr> newest;
 +    for (nsMsgViewIndex i = index; i <= index + numRemoved; ++i) {
 +      nsCOMPtr<nsIMsgDBHdr> hdr;
 +      rv = GetMsgHdrForViewIndex(i, getter_AddRefs(hdr));
 +      NS_ENSURE_SUCCESS(rv, rv);
-+      PRTime date;
-+      hdr->GetDate(&date);
-+      if (i == index || date > newestDate) {
-+        newestDate = date;
++      if (PreferThreadHeader(hdr, newest)) {
++        newest = hdr;
 +        newestIndex = i;
 +      }
 +    }
@@ -290,7 +402,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
  
  nsresult nsMsgDBView::OnNewHeader(nsIMsgDBHdr* newHdr, nsMsgKey aParentKey,
                                    bool /*ensureListed*/) {
-@@ -4451,8 +4511,12 @@ nsMsgViewIndex nsMsgDBView::GetIndexForT
+@@ -4451,8 +4558,12 @@ nsMsgViewIndex nsMsgDBView::GetIndexForT
    // switch (fieldType) statement below.
    rv = GetFieldTypeAndLenForSort(m_sortType, &maxLen, &fieldType, colHandler);
    NS_ENSURE_SUCCESS(rv, highIndex);
@@ -303,7 +415,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
    msgHdr->GetMessageKey(&EntryInfo1.id);
    msgHdr->GetFolder(&EntryInfo1.folder);
    EntryInfo1.folder->Release();
-@@ -4504,9 +4568,9 @@ nsMsgViewIndex nsMsgDBView::GetIndexForT
+@@ -4504,9 +4615,9 @@ nsMsgViewIndex nsMsgDBView::GetIndexForT
  
      if (!tryHdr) break;
  
@@ -314,7 +426,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
        break;
      }
  
-@@ -4521,9 +4585,39 @@ nsMsgViewIndex nsMsgDBView::GetIndexForT
+@@ -4521,9 +4632,39 @@ nsMsgViewIndex nsMsgDBView::GetIndexForT
        } else {
          GetLongField(tryHdr, m_sortType, &EntryInfo2.dword, colHandler);
        }
@@ -355,7 +467,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
  
      if (retStatus == 0) {
        highIndex = tryIndex;
-@@ -4795,8 +4889,235 @@ nsresult nsMsgDBView::ListIdsInThreadOrd
+@@ -4795,8 +4936,249 @@ nsresult nsMsgDBView::ListIdsInThreadOrd
      rv = ListIdsInThreadOrder(threadHdr, msgKey, level + 1, viewIndex,
                                pNumListed);
      NS_ENSURE_SUCCESS(rv, rv);
@@ -427,17 +539,15 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
 +  }
 +  std::reverse(order.begin(), order.end());
 +  uint32_t newest = 0;
-+  // The actual message date, rather than a subtree date, identifies the anchor.
-+  PRTime newestDate = 0;
++  // Compare actual messages here, not the subtree dates.
++  nsCOMPtr<nsIMsgDBHdr> anchorHdr;
 +  for (uint32_t i = 0; i < count; ++i) {
 +    nsCOMPtr<nsIMsgDBHdr> hdr;
 +    nsresult rv =
 +        GetMsgHdrForViewIndex(rootIndex + order[i], getter_AddRefs(hdr));
 +    NS_ENSURE_SUCCESS(rv, rv);
-+    PRTime date;
-+    hdr->GetDate(&date);
-+    if (!i || date > newestDate) {
-+      newestDate = date;
++    if (PreferThreadHeader(hdr, anchorHdr)) {
++      anchorHdr = hdr;
 +      newest = i;
 +    }
 +  }
@@ -470,6 +580,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
 +                                      nsIMsgThread* thread) {
 +  bool expanded = !(m_flags[index] & nsMsgMessageFlags::Elided);
 +  int32_t oldSize = GetSize();
++  nsMsgViewIndex firstChanged = index;
 +  nsMsgKey currentKey;
 +  AutoTArray<nsMsgKey, 1> selection;
 +  SaveAndClearSelection(&currentKey, selection);
@@ -481,8 +592,9 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
 +      NoteChange(index, int32_t(GetSize()) - oldSize,
 +                 nsMsgViewNotificationCode::insertOrDelete);
 +    }
-+    if (GetSize() > index) {
-+      NoteChange(index, GetSize() - index, nsMsgViewNotificationCode::changed);
++    if (GetSize() > firstChanged) {
++      NoteChange(firstChanged, GetSize() - firstChanged,
++                 nsMsgViewNotificationCode::changed);
 +    }
 +    RestoreSelection(currentKey, selection);
 +  });
@@ -516,9 +628,13 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
 +  if (visibleCount > 1) {
 +    flags |= MSG_VIEW_FLAG_HASCHILDREN | nsMsgMessageFlags::Elided;
 +  }
-+  InsertMsgHdrAt(index, root, key, flags, 0);
-+  if (expanded && visibleCount > 1) return ExpandByIndex(index, nullptr);
-+  return SetCollapsedThreadRepresentative(index);
++  // Deleting the latest reply can change the thread's position.
++  nsMsgViewIndex target = GetIndexForThread(root);
++  if (target == nsMsgViewIndex_None) target = index;
++  firstChanged = std::min(index, target);
++  InsertMsgHdrAt(target, root, key, flags, 0);
++  if (expanded && visibleCount > 1) return ExpandByIndex(target, nullptr);
++  return SetCollapsedThreadRepresentative(target);
 +}
 +
 +bool nsMsgDBView::WantsThisMessage(nsIMsgDBHdr* hdr) {
@@ -532,25 +648,35 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
 +         !(flags & nsMsgMessageFlags::Read);
 +}
 +
-+nsresult nsMsgDBView::SetCollapsedThreadRepresentative(nsMsgViewIndex index) {
-+  nsCOMPtr<nsIMsgThread> thread;
-+  nsresult rv = GetThreadContainingIndex(index, getter_AddRefs(thread));
-+  NS_ENSURE_SUCCESS(rv, rv);
-+  uint32_t count;
-+  rv = thread->GetNumChildren(&count);
-+  NS_ENSURE_SUCCESS(rv, rv);
++nsresult nsMsgDBView::SetCollapsedThreadRepresentative(nsMsgViewIndex index,
++                                                       nsIMsgDBHdr* added) {
 +  nsCOMPtr<nsIMsgDBHdr> newest;
-+  PRTime newestDate = 0;
-+  for (uint32_t i = 0; i < count; ++i) {
-+    nsCOMPtr<nsIMsgDBHdr> hdr;
-+    rv = thread->GetChildHdrAt(i, getter_AddRefs(hdr));
++  if (added) {
++    // When a search hit is added, only it can outrank the previous winner.
++    nsresult rv = GetMsgHdrForViewIndex(index, getter_AddRefs(newest));
++    if (NS_SUCCEEDED(rv) && newest && WantsThisMessage(newest)) {
++      if (!WantsThisMessage(added) || !PreferThreadHeader(added, newest)) {
++        return NS_OK;
++      }
++      newest = added;
++    } else {
++      newest = nullptr;
++    }
++  }
++  if (!newest) {
++    nsCOMPtr<nsIMsgThread> thread;
++    nsresult rv = GetThreadContainingIndex(index, getter_AddRefs(thread));
 +    NS_ENSURE_SUCCESS(rv, rv);
-+    if (!hdr || !WantsThisMessage(hdr)) continue;
-+    PRTime date;
-+    hdr->GetDate(&date);
-+    if (!newest || date > newestDate) {
-+      newest = hdr;
-+      newestDate = date;
++    uint32_t count;
++    rv = thread->GetNumChildren(&count);
++    NS_ENSURE_SUCCESS(rv, rv);
++    for (uint32_t i = 0; i < count; ++i) {
++      nsCOMPtr<nsIMsgDBHdr> hdr;
++      rv = thread->GetChildHdrAt(i, getter_AddRefs(hdr));
++      NS_ENSURE_SUCCESS(rv, rv);
++      if (hdr && WantsThisMessage(hdr) && PreferThreadHeader(hdr, newest)) {
++        newest = hdr;
++      }
 +    }
 +  }
 +  if (!newest) return NS_MSG_MESSAGE_NOT_FOUND;
@@ -591,7 +717,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
  }
  
  void nsMsgDBView::InsertEmptyRows(nsMsgViewIndex viewIndex, int32_t numRows) {
-@@ -4896,8 +5217,11 @@ nsresult nsMsgDBView::ListIdsInThread(ns
+@@ -4896,8 +5278,11 @@ nsresult nsMsgDBView::ListIdsInThread(ns
    // XXX Fix for cross folder view case.
    if (*pNumListed < numChildren)
      RemoveRows(viewIndex, numChildren - *pNumListed);
@@ -603,7 +729,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
  }
  
  int32_t nsMsgDBView::FindLevelInThread(nsIMsgDBHdr* msgHdr,
-@@ -4944,8 +5268,33 @@ nsMsgViewIndex nsMsgDBView::GetThreadRoo
+@@ -4944,8 +5329,33 @@ nsMsgViewIndex nsMsgDBView::GetThreadRoo
    if (!msgHdr) {
      NS_WARNING("null msgHdr parameter");
      return nsMsgViewIndex_None;
@@ -637,7 +763,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
    // Take advantage of the fact that we're already sorted
    // and find the thread root via a binary search.
  
-@@ -5108,8 +5457,12 @@ nsresult nsMsgDBView::ListUnreadIdsInThr
+@@ -5108,8 +5518,12 @@ nsresult nsMsgDBView::ListUnreadIdsInThr
        }
      }
    }
@@ -650,7 +776,20 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
  }
  
  NS_IMETHODIMP
-@@ -6431,8 +6784,9 @@ nsresult nsMsgDBView::CopyDBView(nsMsgDB
+@@ -5190,8 +5604,12 @@ nsMsgDBView::OnHdrDeleted(nsIMsgDBHdr* a
+     NS_ENSURE_SUCCESS(rv, rv);
+     nsMsgViewIndex threadRootIndex =
+         GetIndexOfFirstDisplayedKeyInThread(thread);
+     if (IsValidIndex(threadRootIndex)) {
++      // A hidden logical root can control the collapsed thread's position.
++      if (ReversedThreading() && mSortThreadsByRoot) {
++        return RebuildThreadAt(GetThreadIndex(threadRootIndex), thread);
++      }
+       // Check if the deletion left only one message, in this case strip the
+       // twisty and expansion state flags so the UI flattens.
+       uint32_t numThreadChildren = 0;
+       thread->GetNumChildren(&numThreadChildren);
+@@ -6431,8 +6849,9 @@ nsresult nsMsgDBView::CopyDBView(nsMsgDB
    aNewMsgDBView->m_folder = m_folder;
    aNewMsgDBView->m_viewFlags = m_viewFlags;
    aNewMsgDBView->m_sortOrder = m_sortOrder;
@@ -663,7 +802,7 @@ diff --git a/mailnews/base/src/nsMsgDBView.cpp b/mailnews/base/src/nsMsgDBView.c
 diff --git a/mailnews/base/src/nsMsgDBView.h b/mailnews/base/src/nsMsgDBView.h
 --- a/mailnews/base/src/nsMsgDBView.h
 +++ b/mailnews/base/src/nsMsgDBView.h
-@@ -227,9 +227,15 @@ class nsMsgDBView : public nsIMsgDBView,
+@@ -227,9 +227,16 @@ class nsMsgDBView : public nsIMsgDBView,
    virtual void InsertEmptyRows(nsMsgViewIndex viewIndex, int32_t numRows);
    virtual void RemoveRows(nsMsgViewIndex viewIndex, int32_t numRows);
    nsresult ToggleExpansion(nsMsgViewIndex index, uint32_t* numChanged);
@@ -674,13 +813,14 @@ diff --git a/mailnews/base/src/nsMsgDBView.h b/mailnews/base/src/nsMsgDBView.h
 +  nsresult ReverseThreadRows(nsMsgViewIndex rootIndex, uint32_t count);
 +  nsresult RestoreThreadRoots(bool collapsedOnly = false);
 +  nsresult RebuildThreadAt(nsMsgViewIndex index, nsIMsgThread* thread);
-+  nsresult SetCollapsedThreadRepresentative(nsMsgViewIndex index);
++  nsresult SetCollapsedThreadRepresentative(nsMsgViewIndex index,
++                                            nsIMsgDBHdr* added = nullptr);
 +  virtual bool WantsThisMessage(nsIMsgDBHdr* hdr);
    nsresult ExpandAll();
    nsresult CollapseAll();
    nsresult ExpandAndSelectThread();
  
-@@ -333,8 +339,10 @@ class nsMsgDBView : public nsIMsgDBView,
+@@ -333,8 +340,10 @@ class nsMsgDBView : public nsIMsgDBView,
    virtual nsresult RemoveByIndex(nsMsgViewIndex index);
    virtual void OnExtraFlagChanged(nsMsgViewIndex /*index*/,
                                    uint32_t /*extraFlag*/) {}
@@ -691,7 +831,23 @@ diff --git a/mailnews/base/src/nsMsgDBView.h b/mailnews/base/src/nsMsgDBView.h
    nsresult SetThreadWatched(nsIMsgThread* thread, nsMsgViewIndex index,
                              bool watched);
    nsresult SetThreadIgnored(nsIMsgThread* thread, nsMsgViewIndex threadIndex,
-@@ -511,8 +519,17 @@ class nsMsgDBView : public nsIMsgDBView,
+@@ -447,8 +456,15 @@ class nsMsgDBView : public nsIMsgDBView,
+   bool mSortThreadsByRoot;  // As opposed to by the newest message.
+   bool m_sortValid;
+   bool m_checkedCustomColumns;
+   uint8_t m_saveRestoreSelectionDepth;
++  // Message keys are only unique within a folder.
++  nsCOMPtr<nsIMsgFolder> mSavedCurrentFolder;
++  struct SavedMessage {
++    nsMsgKey key;
++    nsCOMPtr<nsIMsgFolder> folder;
++  };
++  nsTArray<SavedMessage> mSavedMessages;
+ 
+   nsCOMPtr<nsIMsgDatabase> m_db;
+   nsCOMPtr<nsIMsgFolder> m_folder;
+   // For virtual folders, the VF db.
+@@ -511,8 +527,17 @@ class nsMsgDBView : public nsIMsgDBView,
    nsIMsgCustomColumnHandler* GetCurColumnHandler();
    bool CustomColumnsInSortAndNotRegistered();
    void EnsureCustomColumnsValid();
@@ -712,7 +868,28 @@ diff --git a/mailnews/base/src/nsMsgDBView.h b/mailnews/base/src/nsMsgDBView.h
 diff --git a/mailnews/base/src/nsMsgQuickSearchDBView.cpp b/mailnews/base/src/nsMsgQuickSearchDBView.cpp
 --- a/mailnews/base/src/nsMsgQuickSearchDBView.cpp
 +++ b/mailnews/base/src/nsMsgQuickSearchDBView.cpp
-@@ -532,10 +532,17 @@ nsresult nsMsgQuickSearchDBView::SortThr
+@@ -258,12 +258,17 @@ nsMsgQuickSearchDBView::OnHdrPropertyCha
+   nsCOMPtr<nsIMsgSearchSession> searchSession(
+       do_QueryReferent(m_searchSession));
+   if (searchSession) searchSession->MatchHdr(aHdrChanged, m_db, &match);
+ 
+-  if (!match && plugin && !wasPlugin)
+-    RemoveByIndex(index);  // remove hdr from view
+-  else
++  if (!match && plugin && !wasPlugin) {
++    // Drop the key before rebuilding, or the thread will include it again.
++    if (ReversedThreading()) {
++      m_origKeys.RemoveElementSorted(m_keys[index]);
++    }
++    RemoveByIndex(index);
++  } else {
+     NoteChange(index, 1, nsMsgViewNotificationCode::changed);
++  }
+ 
+   return NS_OK;
+ }
+ 
+@@ -532,10 +537,17 @@ nsresult nsMsgQuickSearchDBView::SortThr
          nsMsgViewIndex rootIndex = startOfThreadViewIndex - 1;
          uint32_t numListed = 0;
          ListIdsInThreadOrder(threadHdr, rootKey, 1, &startOfThreadViewIndex,
@@ -732,7 +909,7 @@ diff --git a/mailnews/base/src/nsMsgQuickSearchDBView.cpp b/mailnews/base/src/ns
      }
    }
  
-@@ -581,11 +588,17 @@ nsresult nsMsgQuickSearchDBView::ListIds
+@@ -581,11 +593,17 @@ nsresult nsMsgQuickSearchDBView::ListIds
      nsIMsgThread* threadHdr, nsMsgViewIndex startOfThreadViewIndex,
      uint32_t* pNumListed) {
    if (m_viewFlags & nsMsgViewFlagsType::kThreadedDisplay &&
@@ -753,7 +930,7 @@ diff --git a/mailnews/base/src/nsMsgQuickSearchDBView.cpp b/mailnews/base/src/ns
  
    uint32_t numChildren;
    threadHdr->GetNumChildren(&numChildren);
-@@ -675,8 +688,9 @@ nsresult nsMsgQuickSearchDBView::ListIds
+@@ -675,8 +693,9 @@ nsresult nsMsgQuickSearchDBView::ListIds
      rv = ListIdsInThreadOrder(threadHdr, msgKey, childLevel, callLevel + 1,
                                keyToSkip, viewIndex, pNumListed);
      NS_ENSURE_SUCCESS(rv, rv);
@@ -763,7 +940,7 @@ diff --git a/mailnews/base/src/nsMsgQuickSearchDBView.cpp b/mailnews/base/src/ns
  }
  
  nsresult nsMsgQuickSearchDBView::ListIdsInThreadOrder(nsIMsgThread* threadHdr,
-@@ -810,4 +824,11 @@ NS_IMETHODIMP nsMsgQuickSearchDBView::Ge
+@@ -810,4 +829,11 @@ NS_IMETHODIMP nsMsgQuickSearchDBView::Ge
    NS_ENSURE_ARG_POINTER(aNumMsgs);
    *aNumMsgs = m_origKeys.Length();
    return NS_OK;
@@ -791,7 +968,17 @@ diff --git a/mailnews/base/src/nsMsgQuickSearchDBView.h b/mailnews/base/src/nsMs
 diff --git a/mailnews/base/src/nsMsgSearchDBView.cpp b/mailnews/base/src/nsMsgSearchDBView.cpp
 --- a/mailnews/base/src/nsMsgSearchDBView.cpp
 +++ b/mailnews/base/src/nsMsgSearchDBView.cpp
-@@ -200,8 +200,28 @@ nsMsgSearchDBView::OnHdrDeleted(nsIMsgDB
+@@ -6,8 +6,9 @@
+ 
+ #include "mozilla/Components.h"
+ #include "mozilla/Preferences.h"
+ #include "mozilla/ProfilerMarkers.h"
++#include "mozilla/ScopeExit.h"
+ #include "msgCore.h"
+ #include "nsIMsgHdr.h"
+ #include "nsIMsgThread.h"
+ #include "nsIDBFolderInfo.h"
+@@ -200,8 +201,28 @@ nsMsgSearchDBView::OnHdrDeleted(nsIMsgDB
    if (m_viewFlags & nsMsgViewFlagsType::kGroupBySort)
      return nsMsgGroupView::OnHdrDeleted(aHdrDeleted, aParentKey, aFlags,
                                          aInstigator);
@@ -820,20 +1007,27 @@ diff --git a/mailnews/base/src/nsMsgSearchDBView.cpp b/mailnews/base/src/nsMsgSe
      nsMsgViewIndex deletedIndex = FindHdr(aHdrDeleted);
      uint32_t savedFlags = 0;
      if (deletedIndex != nsMsgViewIndex_None) {
-@@ -466,8 +486,28 @@ nsresult nsMsgSearchDBView::AddHdrFromFo
+@@ -466,8 +487,35 @@ nsresult nsMsgSearchDBView::AddHdrFromFo
        }
  
        OrExtraFlag(threadIndex,
                    MSG_VIEW_FLAG_HASCHILDREN | MSG_VIEW_FLAG_ISTHREAD);
 +      if (ReversedThreading()) {
 +        bool wasExpanded = !(m_flags[threadIndex] & nsMsgMessageFlags::Elided);
++        // Preserve the expanded selection before replacing the top row.
++        nsMsgKey currentKey = nsMsgKey_None;
++        AutoTArray<nsMsgKey, 1> selection;
++        auto restore = mozilla::MakeScopeExit([&] {
++          if (wasExpanded) RestoreSelection(currentKey, selection);
++        });
 +        if (wasExpanded) {
++          SaveAndClearSelection(&currentKey, selection);
 +          uint32_t removed = 0;
 +          nsresult rv = CollapseByIndex(threadIndex, &removed, false);
 +          NS_ENSURE_SUCCESS(rv, rv);
 +        }
 +        m_flags[threadIndex] |= nsMsgMessageFlags::Elided;
-+        nsresult rv = SetCollapsedThreadRepresentative(threadIndex);
++        nsresult rv = SetCollapsedThreadRepresentative(threadIndex, msgHdr);
 +        NS_ENSURE_SUCCESS(rv, rv);
 +        if (moveThread) threadIndex = MoveThreadAt(threadIndex);
 +        if (wasExpanded) {
@@ -849,7 +1043,7 @@ diff --git a/mailnews/base/src/nsMsgSearchDBView.cpp b/mailnews/base/src/nsMsgSe
          if (parent) {
            // Since we know posInThread, we just want to insert the new hdr
            // at threadIndex + posInThread, and then rebuild the view until we
-@@ -536,9 +576,9 @@ nsresult nsMsgSearchDBView::AddHdrFromFo
+@@ -536,9 +584,9 @@ nsresult nsMsgSearchDBView::AddHdrFromFo
  
  // This method removes the thread at threadIndex from the view
  // and puts it back in its new position, determined by the sort order.
@@ -860,7 +1054,7 @@ diff --git a/mailnews/base/src/nsMsgSearchDBView.cpp b/mailnews/base/src/nsMsgSe
    // Turn off tree notifications so that we don't reload the current message.
    if (!updatesSuppressed) SetSuppressChangeNotifications(true);
  
-@@ -617,8 +657,9 @@ void nsMsgSearchDBView::MoveThreadAt(nsM
+@@ -617,8 +665,9 @@ void nsMsgSearchDBView::MoveThreadAt(nsM
    nsMsgViewIndex lowIndex = threadIndex < newIndex ? threadIndex : newIndex;
    nsMsgViewIndex highIndex = lowIndex == threadIndex ? newIndex : threadIndex;
    NoteChange(lowIndex, highIndex - lowIndex + childCount + 1,
@@ -870,7 +1064,7 @@ diff --git a/mailnews/base/src/nsMsgSearchDBView.cpp b/mailnews/base/src/nsMsgSe
  
  nsresult nsMsgSearchDBView::GetMessageEnumerator(
      nsIMsgEnumerator** enumerator) {
-@@ -1061,8 +1102,10 @@ nsresult nsMsgSearchDBView::ProcessNextF
+@@ -1061,8 +1110,10 @@ nsresult nsMsgSearchDBView::ProcessNextF
  }
  
  NS_IMETHODIMP nsMsgSearchDBView::Sort(nsMsgViewSortTypeValue sortType,
@@ -881,7 +1075,7 @@ diff --git a/mailnews/base/src/nsMsgSearchDBView.cpp b/mailnews/base/src/nsMsgSe
      return NS_OK;
  
    int32_t rowCountBeforeSort = GetSize();
-@@ -1349,8 +1392,11 @@ nsresult nsMsgSearchDBView::ListIdsInThr
+@@ -1349,8 +1400,11 @@ nsresult nsMsgSearchDBView::ListIdsInThr
        viewIndex++;
      }
    }
