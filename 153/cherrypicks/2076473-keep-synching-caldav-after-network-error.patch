@@ -1,0 +1,197 @@
+
+# HG changeset patch
+# User ndo84bw <ndo84bw@gmx.de>
+# Date 1791296156 14400
+# Node ID ee92ed604e28d6fcdc79fe936468c56eb344cd1e
+# Parent  e0a95e532ded606139b614dd9227b5941a4ef8dc
+Bug 2076473 - Keep syncing a CalDAV calendar after a network error while checking for changes. r=tobyp
+
+A failed ctag request was never reported, so the cached calendar waited for it forever and skipped every later sync until a restart.
+
+Differential Revision: https://phabricator.services.mozilla.com/D330368
+
+
+diff --git a/calendar/providers/caldav/CalDavCalendar.sys.mjs b/calendar/providers/caldav/CalDavCalendar.sys.mjs
+--- a/calendar/providers/caldav/CalDavCalendar.sys.mjs
++++ b/calendar/providers/caldav/CalDavCalendar.sys.mjs
+@@ -1365,55 +1365,72 @@ CalDavCalendar.prototype = {
+     // (It is redundant to send a request to get the collection tag (getctag) on a calendar if
+     // it supports webdav sync, the sync request will only return data if something changed).
+     if (!this.mCtag || !this.mFirstRefreshDone || this.mHasWebdavSyncSupport) {
+       this.getUpdatedItems(this.calendarUri, aChangeLogListener);
+       return;
+     }
+     const request = new CalDavPropfindRequest(this.session, this, this.makeUri(), ["CS:getctag"]);
+ 
+-    request.commit().then(response => {
+-      lazy.log.debug(`CalDAV: Status ${response.status} checking ctag for calendar ${this.name}`);
++    request.commit().then(
++      response => {
++        lazy.log.debug(`CalDAV: Status ${response.status} checking ctag for calendar ${this.name}`);
++
++        if (response.status == -1) {
++          notifyListener(Cr.NS_OK);
++          return;
++        } else if (response.notFound) {
++          lazy.log.debug(`CalDAV: Disabling calendar ${this.name} due to 404`);
++          notifyListener(Cr.NS_ERROR_FAILURE);
++          return;
++        } else if (response.ok && this.mDisabledByDavError) {
++          // Looks like the calendar is there again, check its resource
++          // type first.
++          this.checkDavResourceType(aChangeLogListener);
++          return;
++        } else if (!response.ok) {
++          lazy.log.debug("CalDAV: Failed to get ctag from server for calendar " + this.name);
++          notifyListener(Cr.NS_OK);
++          return;
++        }
+ 
+-      if (response.status == -1) {
+-        notifyListener(Cr.NS_OK);
+-        return;
+-      } else if (response.notFound) {
+-        lazy.log.debug(`CalDAV: Disabling calendar ${this.name} due to 404`);
+-        notifyListener(Cr.NS_ERROR_FAILURE);
+-        return;
+-      } else if (response.ok && this.mDisabledByDavError) {
+-        // Looks like the calendar is there again, check its resource
+-        // type first.
+-        this.checkDavResourceType(aChangeLogListener);
+-        return;
+-      } else if (!response.ok) {
+-        lazy.log.debug("CalDAV: Failed to get ctag from server for calendar " + this.name);
+-        notifyListener(Cr.NS_OK);
+-        return;
+-      }
++        const ctag = response.firstProps["CS:getctag"];
++        if (!ctag || ctag != this.mCtag) {
++          // ctag mismatch, need to fetch calendar-data
++          this.mProposedCtag = ctag;
++          this.getUpdatedItems(this.calendarUri, aChangeLogListener);
++          lazy.log.debug(
++            "CalDAV: ctag mismatch on refresh, fetching data for calendar " + this.name
++          );
++        } else {
++          lazy.log.debug("CalDAV: ctag matches, no need to fetch data for calendar " + this.name);
++
++          // Notify the listener, but don't return just yet...
++          notifyListener(Cr.NS_OK);
+ 
+-      const ctag = response.firstProps["CS:getctag"];
+-      if (!ctag || ctag != this.mCtag) {
+-        // ctag mismatch, need to fetch calendar-data
+-        this.mProposedCtag = ctag;
+-        this.getUpdatedItems(this.calendarUri, aChangeLogListener);
+-        lazy.log.debug("CalDAV: ctag mismatch on refresh, fetching data for calendar " + this.name);
+-      } else {
+-        lazy.log.debug("CalDAV: ctag matches, no need to fetch data for calendar " + this.name);
+-
+-        // Notify the listener, but don't return just yet...
+-        notifyListener(Cr.NS_OK);
+-
+-        // ...we may still need to poll the inbox
+-        if (this.firstInRealm()) {
+-          this.pollInbox();
++          // ...we may still need to poll the inbox
++          if (this.firstInRealm()) {
++            this.pollInbox();
++          }
++        }
++      },
++      e => {
++        lazy.log.warn(`CalDAV: Error checking ctag for calendar ${this.name}`);
++        try {
++          this.reportDavError(
++            Ci.calIErrors.DAV_REPORT_ERROR,
++            undefined,
++            undefined,
++            e.streamError?.result
++          );
++        } finally {
++          notifyListener(Cr.NS_ERROR_FAILURE);
+         }
+       }
+-    });
++    );
+   },
+ 
+   refresh() {
+     this.replayChangesOn(null);
+   },
+ 
+   firstInRealm() {
+     const calendars = cal.manager.getCalendars();
+diff --git a/calendar/test/unit/providers/test_caldavCalendar_cached.js b/calendar/test/unit/providers/test_caldavCalendar_cached.js
+--- a/calendar/test/unit/providers/test_caldavCalendar_cached.js
++++ b/calendar/test/unit/providers/test_caldavCalendar_cached.js
+@@ -279,11 +279,68 @@ add_task(async function testSyncError2()
+     CalDAVServer.deleteItemInternal(`/calendars/alice/test/fake-uid-${i}.ics`);
+   }
+ });
+ 
+ add_task(async function testConnectionError1() {
+   await runConnectionError1(CalDAVServer, "caldav", true);
+ });
+ 
++/**
++ * Tests that a calendar keeps syncing after a connection error while checking
++ * the ctag. Only servers without sync-collection get a ctag check, and only
++ * after a sync that fetched an item.
++ */
++add_task(async function testConnectionErrorCheckingCtag() {
++  const event = uid => CalendarTestUtils.dedent`
++    BEGIN:VCALENDAR
++    BEGIN:VEVENT
++    UID:${uid}
++    SUMMARY:${uid}
++    DTSTART:20210401T120000Z
++    DTEND:20210401T130000Z
++    END:VEVENT
++    END:VCALENDAR
++    `;
++  CalDAVServer.canDoSyncCollection = false;
++  await CalDAVServer.putItemInternal("/calendars/alice/test/existing.ics", event("existing"));
++
++  calendarObserver._onLoadPromise = Promise.withResolvers();
++  const calendar = createCalendar("caldav", `${CalDAVServer.origin}/calendars/alice/test/`, true);
++  await calendarObserver._onLoadPromise.promise;
++
++  info("refreshing with the server down");
++  MockAlertsService.init();
++  const shownPromise = MockAlertsService.promiseShown();
++  calendarObserver._onLoadPromise = Promise.withResolvers();
++  await CalDAVServer.close();
++  calendar.refresh();
++  await Promise.all([calendarObserver._onLoadPromise.promise, shownPromise]);
++  Assert.equal(
++    calendar.getProperty("currentStatus"),
++    Ci.calIErrors.READ_FAILED,
++    "the calendar should report the failed sync while the server is down"
++  );
++
++  info("refreshing with the server back up");
++  CalDAVServer.open("alice", "alice");
++  // open() clears the items.
++  await CalDAVServer.putItemInternal("/calendars/alice/test/existing.ics", event("existing"));
++  await CalDAVServer.putItemInternal("/calendars/alice/test/new.ics", event("new"));
++  const closedPromise = MockAlertsService.promiseClosed();
++  calendarObserver._onLoadPromise = Promise.withResolvers();
++  calendar.refresh();
++  await Promise.all([calendarObserver._onLoadPromise.promise, closedPromise]);
++  const items = await calendar.getItemsAsArray(Ci.calICalendar.ITEM_FILTER_TYPE_ALL, 0, null, null);
++  Assert.deepEqual(
++    items.map(item => item.id).sort(),
++    ["existing", "new"],
++    "a new event on the server should arrive once the server is back"
++  );
++
++  cal.manager.unregisterCalendar(calendar);
++  MockAlertsService.cleanup();
++  CalDAVServer.canDoSyncCollection = true;
++});
++
+ add_task(async function testConnectionError2() {
+   await runConnectionError2(CalDAVServer, "caldav", true);
+ });
+
