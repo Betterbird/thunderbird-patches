@@ -197,6 +197,8 @@ echo "    .tooltiptext = Comparar com o nome exibido (começa com) ou alcunha (e
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/pt-PT/messenger/preferences/preferences.ftl
+sed -i -e 's/Digitalize o código QR com o { -brand-product-name }/Digitalize o código QR com o Thunderbird/' localization/pt-PT/messenger/preferences/preferences.ftl
+sed -i -e 's/Digitalize os códigos QR com o { -brand-product-name }/Digitalize os códigos QR com o Thunderbird/' localization/pt-PT/messenger/preferences/preferences.ftl
 
 echo "Expires=Expira" >> chrome/pt-PT/locale/pt-PT/messenger/search-attributes.properties
 

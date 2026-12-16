@@ -198,7 +198,11 @@ echo "    .label = Najít v adresáři"                                         
 echo "    .tooltiptext = Najít shody dle zobrazovaného jména (začíná na) nebo přezdívky (přesný název) z adresářů" >> localization/cs/messenger/about3Pane.ftl
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
+# !!! In https://bugzilla.mozilla.org/show_bug.cgi?id=2068726 more strings were added:
+# qr-export-pane-header-mobile, qr-export-description-email-accounts. In cs, the use: { -brand-product-name(case: "gen") }.
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/cs/messenger/preferences/preferences.ftl
+sed -i -e 's/Naskenujte QR kód v aplikaci { -brand-product-name }/Naskenujte QR kód v aplikaci Thunderbird/' localization/cs/messenger/preferences/preferences.ftl
+sed -i -e 's/Naskenujte QR kódy v aplikaci { -brand-product-name }/Naskenujte QR kódy v aplikaci Thunderbird/' localization/cs/messenger/preferences/preferences.ftl
 
 # New in 140:
 

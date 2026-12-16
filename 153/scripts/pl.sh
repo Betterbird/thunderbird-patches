@@ -196,6 +196,12 @@ echo "    .tooltiptext = Dopasuj na podstawie Wyświetlanej nazwy (zaczyna się 
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/pl/messenger/preferences/preferences.ftl
+sed -i -e 's/Eksportuj konta do { -brand-product-name(case: "gen") }/Eksportuj konta do Thunderbirda/' localization/pl/messenger/preferences/preferences.ftl
+sed -i -e 's/Nie masz jeszcze { -brand-product-name(case: "gen") }/Nie masz jeszcze Thunderbirda/' localization/pl/messenger/preferences/preferences.ftl
+sed -i -e 's/obsługiwane przez { -brand-product-name(case: "acc") }/obsługiwane przez Thunderbirda/' localization/pl/messenger/preferences/preferences.ftl
+sed -i -e 's/Otwórz { -brand-product-name(case: "acc") }/Otwórz Thunderbirda/' localization/pl/messenger/preferences/preferences.ftl
+sed -i -e 's/Zeskanuj kod QR za pomocą { -brand-product-name(case: "gen") }/Zeskanuj kod QR za pomocą Thunderbirda/' localization/pl/messenger/preferences/preferences.ftl
+sed -i -e 's/Zeskanuj kody QR za pomocą { -brand-product-name(case: "gen") }/Zeskanuj kody QR za pomocą Thunderbirda/' localization/pl/messenger/preferences/preferences.ftl
 
 # New in 140:
 

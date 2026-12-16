@@ -199,7 +199,7 @@ echo "    .tooltiptext = Egyeztetés a címjegyzékekben szereplő megjelenő n�
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/hu/messenger/preferences/preferences.ftl
-sed -i -e 's/QR-kódot a { -brand-product-name }del/QR-kódot a Thunderbirddel/' localization/hu/messenger/preferences/preferences.ftl
+sed -i -e 's/QR-kódot a { -brand-product-name }/QR-kódot a Thunderbird/' localization/hu/messenger/preferences/preferences.ftl
 
 # New in 140:
 

@@ -199,6 +199,8 @@ echo "    .tooltiptext = Anzeigename (beginnt mit) oder Spitzname (exakt) aus de
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/de/messenger/preferences/preferences.ftl
+sed -i -e 's/Scannen Sie den QR-Code mit { -brand-product-name }/Scannen Sie den QR-Code mit Thunderbird/' localization/de/messenger/preferences/preferences.ftl
+sed -i -e 's/Scannen Sie die QR-Codes mit { -brand-product-name }/Scannen Sie die QR-Codes mit Thunderbird/' localization/de/messenger/preferences/preferences.ftl
 
 # New in 140:
 

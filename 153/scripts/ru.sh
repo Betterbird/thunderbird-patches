@@ -196,6 +196,8 @@ echo "    .tooltiptext = Искать совпадения по имени (по
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/ru/messenger/preferences/preferences.ftl
+sed -i -e 's/Сканируйте QR-код с помощью { -brand-product-name }/Сканируйте QR-код с помощью Thunderbird/' localization/ru/messenger/preferences/preferences.ftl
+sed -i -e 's/Сканируйте QR-коды с помощью { -brand-product-name }/Сканируйте QR-коды с помощью Thunderbird/' localization/ru/messenger/preferences/preferences.ftl
 
 # New in 140:
 

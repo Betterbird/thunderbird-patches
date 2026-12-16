@@ -196,6 +196,8 @@ echo "    .tooltiptext = Recherche sur le nom à afficher (commence par) ou pseu
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/fr/messenger/preferences/preferences.ftl
+sed -i -e 's/Scannez le code QR avec { -brand-product-name }/Scannez le code QR avec Thunderbird/' localization/fr/messenger/preferences/preferences.ftl
+sed -i -e 's/Scannez les codes QR avec { -brand-product-name }/Scannez les codes QR avec Thunderbird/' localization/fr/messenger/preferences/preferences.ftl
 
 # New in 140:
 

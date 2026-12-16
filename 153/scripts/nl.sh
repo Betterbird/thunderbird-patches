@@ -196,6 +196,8 @@ echo "    .tooltiptext = Vergelijken op weergegeven naam (start met), of schermn
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/nl/messenger/preferences/preferences.ftl
+sed -i -e 's/Scan de QR-code met { -brand-product-name }/Scan de QR-code met Thunderbird/' localization/nl/messenger/preferences/preferences.ftl
+sed -i -e 's/Scan de QR-codes met { -brand-product-name }/Scan de QR-codes met Thunderbird/' localization/nl/messenger/preferences/preferences.ftl
 
 # New in 140:
 

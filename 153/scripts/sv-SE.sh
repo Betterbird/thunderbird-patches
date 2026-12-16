@@ -196,6 +196,8 @@ echo "    .tooltiptext = Matcha på visningsnamn (börjar med) eller smeknamn (e
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/sv-SE/messenger/preferences/preferences.ftl
+sed -i -e 's/Skanna QR-kod med { -brand-product-name }/Skanna QR-kod med Thunderbird/' localization/sv-SE/messenger/preferences/preferences.ftl
+sed -i -e 's/Skanna QR-koder med { -brand-product-name }/Skanna QR-koder med Thunderbird/' localization/sv-SE/messenger/preferences/preferences.ftl
 
 # New in 140:
 

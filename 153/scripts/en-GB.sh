@@ -117,6 +117,8 @@ echo "    .tooltiptext = Match on Display Name (begins with) or Nickname (exact)
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
 sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/en-GB/messenger/preferences/preferences.ftl
+sed -i -e 's/Scan QR code with { -brand-product-name }/Scan QR code with Thunderbird/' localization/en-GB/messenger/preferences/preferences.ftl
+sed -i -e 's/Scan QR codes with { -brand-product-name }/Scan QR codes with Thunderbird/' localization/en-GB/messenger/preferences/preferences.ftl
 
 # New in 140:
 
