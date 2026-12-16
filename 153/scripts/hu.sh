@@ -198,10 +198,7 @@ echo "    .label = Egyeztetés a címjegyzékkel" >> localization/hu/messenger/a
 echo "    .tooltiptext = Egyeztetés a címjegyzékekben szereplő megjelenő névvel (kezdete) vagy becenévvel (pontos egyezés)" >> localization/hu/messenger/about3Pane.ftl
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
-sed -i -e 's/^qr-export-pane-header\(.*\){ -brand-product-name }\(.*\)/qr-export-pane-header\1Thunderbird\2/' localization/hu/messenger/preferences/preferences.ftl
-sed -i -e 's/^qr-export-get-app\(.*\){ -brand-product-name }\(.*\)/qr-export-get-app\1Thunderbird\2/' localization/hu/messenger/preferences/preferences.ftl
-sed -i -e 's/^qr-export-no-accounts\(.*\){ -brand-product-name }\(.*\)/qr-export-no-accounts\1Thunderbird\2/' localization/hu/messenger/preferences/preferences.ftl
-sed -i -e 's/^qr-export-scan-step1\(.*\){ -brand-product-name }\(.*\)/qr-export-scan-step1\1Thunderbird\2/' localization/hu/messenger/preferences/preferences.ftl
+sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/hu/messenger/preferences/preferences.ftl
 sed -i -e 's/QR-kódot a { -brand-product-name }del/QR-kódot a Thunderbirddel/' localization/hu/messenger/preferences/preferences.ftl
 
 # New in 140:

@@ -195,8 +195,7 @@ echo "    .label = アドレス帳と一致"                                    
 echo "    .tooltiptext = アドレス帳の表示名（で始まるもの）、またはニックネーム（完全）と一致したもの" >> localization/ja/messenger/about3Pane.ftl
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
-sed -i -e 's/^qr-export-pane-header\(.*\){ -brand-product-name }\(.*\)/qr-export-pane-header\1Thunderbird\2/' localization/ja/messenger/preferences/preferences.ftl
-sed -i -e 's/^qr-export-get-app\(.*\){ -brand-product-name }\(.*\)/qr-export-get-app\1Thunderbird\2/' localization/ja/messenger/preferences/preferences.ftl
+sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/ja/messenger/preferences/preferences.ftl
 
 # New in 140:
 

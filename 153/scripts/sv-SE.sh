@@ -195,8 +195,7 @@ echo "    .label = Matcha adressboken"      >> localization/sv-SE/messenger/abou
 echo "    .tooltiptext = Matcha på visningsnamn (börjar med) eller smeknamn (exakt) från dina adressböcker" >> localization/sv-SE/messenger/about3Pane.ftl
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
-sed -i -e 's/^qr-export-pane-header\(.*\){ -brand-product-name }\(.*\)/qr-export-pane-header\1Thunderbird\2/' localization/sv-SE/messenger/preferences/preferences.ftl
-sed -i -e 's/^qr-export-get-app\(.*\){ -brand-product-name }\(.*\)/qr-export-get-app\1Thunderbird\2/' localization/sv-SE/messenger/preferences/preferences.ftl
+sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/sv-SE/messenger/preferences/preferences.ftl
 
 # New in 140:
 

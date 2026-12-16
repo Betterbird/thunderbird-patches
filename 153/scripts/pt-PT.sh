@@ -196,8 +196,7 @@ echo "    .label = Comparar com o livro de endereços"                          
 echo "    .tooltiptext = Comparar com o nome exibido (começa com) ou alcunha (exata) nos seus livros de endereços" >> localization/pt-PT/messenger/about3Pane.ftl
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
-sed -i -e 's/^qr-export-pane-header\(.*\){ -brand-product-name }\(.*\)/qr-export-pane-header\1Thunderbird\2/' localization/pt-PT/messenger/preferences/preferences.ftl
-sed -i -e 's/^qr-export-get-app\(.*\){ -brand-product-name }\(.*\)/qr-export-get-app\1Thunderbird\2/' localization/pt-PT/messenger/preferences/preferences.ftl
+sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/pt-PT/messenger/preferences/preferences.ftl
 
 echo "Expires=Expira" >> chrome/pt-PT/locale/pt-PT/messenger/search-attributes.properties
 

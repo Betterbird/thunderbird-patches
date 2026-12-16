@@ -195,8 +195,7 @@ echo "    .label = Порівняти з контактами"  >> localization/
 echo "    .tooltiptext = Зіставлення за ім'ям для відображення (починається з) або псевдонімом (точним) з ваших контактів" >> localization/uk/messenger/about3Pane.ftl
 
 # Fix "qr-export-pane-header = Export accounts to { -brand-product-name } Mobile"
-sed -i -e 's/^qr-export-pane-header\(.*\){ -brand-product-name }\(.*\)/qr-export-pane-header\1Thunderbird\2/' localization/uk/messenger/preferences/preferences.ftl
-sed -i -e 's/^qr-export-get-app\(.*\){ -brand-product-name }\(.*\)/qr-export-get-app\1Thunderbird\2/' localization/uk/messenger/preferences/preferences.ftl
+sed -i -e 's/^qr-export-\(.*\){ -brand-product-name }\(.*\)/qr-export-\1Thunderbird\2/' localization/uk/messenger/preferences/preferences.ftl
 
 # New in 140:
 
