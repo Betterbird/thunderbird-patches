@@ -1,0 +1,159 @@
+
+# HG changeset patch
+# User Mirko Kerezovic <mirko@kerezovic.de>
+# Date 1794500527 0
+# Node ID 6d2d65431fd3bed7f5c3bb4412b9b3781a5da362
+# Parent  b1d851689dcb6cf7f9edb649178fb6a3d26c38c9
+Bug 2082190 - Avoid restoring stale compose focus during auto-save r=tobyp
+
+Reset the saved active element after unlocking the compose window. Auto-save does not lock the window, but its completion still unlocks it and could restore an outdated focus from a previous manual save.
+
+Add a browser regression test for both subject-to-body and body-to-subject focus changes.
+
+Fix based on Betterbird NNN37-fix-wrong-focus-auto-save.patch: https://github.com/Betterbird/thunderbird-patches/blob/main/153/bugs/NNN37-fix-wrong-focus-auto-save.patch
+
+Differential Revision: https://phabricator.services.mozilla.com/D341872
+
+
+diff --git a/mail/components/compose/content/MsgComposeCommands.js b/mail/components/compose/content/MsgComposeCommands.js
+--- a/mail/components/compose/content/MsgComposeCommands.js
++++ b/mail/components/compose/content/MsgComposeCommands.js
+@@ -3130,16 +3130,19 @@ function ToggleWindowLock(aDisable) {
+   }
+   gWindowLocked = aDisable;
+   updateAllItems(aDisable);
+   updateEditableFields(aDisable);
+   if (!aDisable) {
+     updateComposeItems();
+     // Refocus what had focus when the lock began.
+     ToggleWindowLock.activeElement?.focus();
++    // Auto-save also unlocks the window without first locking it. Do not
++    // reuse the focus stored by an earlier manual save.
++    ToggleWindowLock.activeElement = null;
+   }
+ }
+ 
+ /* This function will go away soon as now arguments are passed to the window using a object of type nsMsgComposeParams instead of a string */
+ function GetArgs(originalData) {
+   var args = {};
+ 
+   if (originalData == "") {
+diff --git a/mail/test/browser/composition/browser1.toml b/mail/test/browser/composition/browser1.toml
+--- a/mail/test/browser/composition/browser1.toml
++++ b/mail/test/browser/composition/browser1.toml
+@@ -70,16 +70,18 @@ run-if = [
+ ] # See bug 1806870.
+ 
+ ["browser_attachmentInAltForward.js"]
+ 
+ ["browser_attachmentOnlyMultipartMixedForward.js"]
+ 
+ ["browser_attachmentReminder.js"]
+ 
++["browser_autosaveFocus.js"]
++
+ ["browser_base64Display.js"]
+ 
+ ["browser_blockedContent.js"]
+ skip-if = [
+   "headless", # clipboard doesn't work with headless
+ ]
+ 
+ ["browser_charsetEdit.js"]
+diff --git a/mail/test/browser/composition/browser_autosaveFocus.js b/mail/test/browser/composition/browser_autosaveFocus.js
+new file mode 100644
+--- /dev/null
++++ b/mail/test/browser/composition/browser_autosaveFocus.js
+@@ -0,0 +1,91 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++"use strict";
++
++var { close_compose_window, open_compose_new_mail, setup_msg_contents } =
++  ChromeUtils.importESModule(
++    "resource://testing-common/mail/ComposeHelpers.sys.mjs"
++  );
++var { be_in_folder, get_special_folder, press_delete, select_click_row } =
++  ChromeUtils.importESModule(
++    "resource://testing-common/mail/FolderDisplayHelpers.sys.mjs"
++  );
++
++/**
++ * Check that auto-save doesn't move focus back to a field focused during an
++ * earlier manual save. See bug 2082190.
++ *
++ * @param {string} manualField - The field focused during the manual save.
++ * @param {string} autoField - The field focused during the auto-save.
++ */
++async function checkAutosaveFocus(manualField, autoField) {
++  const win = await open_compose_new_mail();
++  const subject = win.document.getElementById("msgSubject");
++  const body = win.document.getElementById("messageEditor");
++  const fields = { subject, body };
++
++  await setup_msg_contents(
++    win,
++    "recipient@example.invalid",
++    "Auto-save focus test",
++    "Initial body text"
++  );
++
++  fields[manualField].focus();
++  Assert.equal(win.document.activeElement, fields[manualField]);
++  let savePromise = BrowserTestUtils.waitForEvent(win, "aftersave");
++  await win.SaveAsDraft();
++  await savePromise;
++  Assert.equal(
++    win.document.activeElement,
++    fields[manualField],
++    "Manual save restores focus"
++  );
++
++  fields[autoField].focus();
++  EventUtils.sendString(" more text", win);
++  Assert.equal(win.document.activeElement, fields[autoField]);
++
++  savePromise = BrowserTestUtils.waitForEvent(win, "aftersave");
++  await win.AutoSave();
++  await savePromise;
++  Assert.equal(
++    win.document.activeElement,
++    fields[autoField],
++    `Auto-save keeps the focus in ${autoField} instead of ${manualField}`
++  );
++
++  await close_compose_window(win);
++}
++
++add_task(async function test_autosave_preserves_current_focus() {
++  // Use a long interval so only the explicit call to AutoSave() runs.
++  await SpecialPowers.pushPrefEnv({
++    set: [
++      ["mail.compose.autosave", true],
++      ["mail.compose.autosaveinterval", 10],
++    ],
++  });
++
++  await checkAutosaveFocus("body", "subject");
++  await checkAutosaveFocus("subject", "body");
++
++  // Remove the drafts created by both cases, including any previous draft
++  // versions that remain while asynchronous saves complete.
++  const draftsFolder = await get_special_folder(
++    Ci.nsMsgFolderFlags.Drafts,
++    true
++  );
++  await be_in_folder(draftsFolder);
++  while (draftsFolder.getTotalMessages(false) > 0) {
++    const previousCount = draftsFolder.getTotalMessages(false);
++    await select_click_row(0);
++    await press_delete(window);
++    await TestUtils.waitForCondition(
++      () => draftsFolder.getTotalMessages(false) < previousCount,
++      "The selected draft was deleted"
++    );
++  }
++});
+
