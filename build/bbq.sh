@@ -257,8 +257,10 @@ export_head() {
   collect_hints "$path" HEAD HEAD~1 "$hints"
   git diff --find-copies-harder HEAD~1 HEAD -U4 > "$diff"
   {
-    git log -1 --format='From %H Mon Sep 17 00:00:00 2001%nFrom: %an <%ae>%nDate: %ad%nSubject: %s%n%n%b' HEAD
-    echo "---"
+    echo "# Git commit patch"
+    git log -1 --format='# User %an <%ae>' HEAD
+    echo "# Date $(git log -1 --format='%ai' HEAD)"
+    git log -1 --format='%B' HEAD
     rewrite_copy_from "$diff" "$hints"
   } > "$path"
   echo "exported $path"
