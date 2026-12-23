@@ -1,6 +1,6 @@
 #!/bin/bash
 # bbq.sh — Betterbird patch queue on git apply --reject
-# usage: bbq.sh {push[-a]|pop[-a]|go <name>|new <path>|del <path>|ren <old> <new>|ref|log|fail|ser|app}
+# usage: bbq.sh {push[-a]|pop[-a]|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|msg <message>|log|fail|ser|app}
 set -e
 QDIR="$PWD/.git/bbq"; STATUS="$QDIR/status"; BASE="$QDIR/base"
 SERIES="${SERIES:-$PWD/.git/patches/series}"; mkdir -p "$QDIR"
@@ -18,6 +18,7 @@ patch_message() {
   while IFS= read -r line; do
     if [ "$found" = 0 ]; then
       case "$line" in
+        "diff --git "*) return 0 ;;
         "Subject:"*)
           echo "${line#Subject:}" | sed -e 's/^ *//' -e 's/^\[PATCH\] //'
           found=1
@@ -33,6 +34,11 @@ patch_message() {
       esac
     fi
   done < "$1"
+}
+
+commit_message() {
+  local msg="$(patch_message "$1")"
+  if [ -n "$msg" ]; then echo "$msg"; else basename "$1"; fi
 }
 
 patch_subject() { patch_message "$1" | head -n1; }
@@ -119,13 +125,17 @@ apply_patch() {
     echo "patch failed, hunks saved:"
     cat "$QDIR/apply.log"
     find . -name '*.rej' -not -path './.git/*' -print
-    git reset -q --hard
+    git add -A -- . ':(exclude)*.rej'
+    if commit_message "$PATCHROOT/$1" | git commit -q --allow-empty -F -; then
+      echo "$1" >> "$STATUS"
+      echo "partially applied, fix up and run ref"
+    fi
     return 1
   fi
   rm -f "$QDIR/apply.log"
   find . -name '*.rej' -not -path './.git/*' -delete
   git add -A
-  if ! patch_message "$PATCHROOT/$1" | git commit -q -F -; then
+  if ! commit_message "$PATCHROOT/$1" | git commit -q -F -; then
     echo "commit failed, rolling back"
     git reset -q --hard
     return 1
@@ -210,6 +220,40 @@ qren() {
   echo "renamed $old to $new"
 }
 
+qimport() {
+  local url="$1" p="$2"
+  [ -n "$url" ] && [ -n "$p" ] || { echo "usage: bbq.sh import <url> <path-under-patches>"; exit 1; }
+  local fetch="$url"
+  case "$fetch" in
+    */rev/*) fetch="${fetch/\/rev\//\/raw-rev\/}" ;;
+  esac
+  [ -e "$PATCHROOT/$p" ] && { echo "$p already exists"; exit 1; }
+  list_series | grep -qxF "$p" && { echo "$p already in series"; exit 1; }
+  mkdir -p "$(dirname "$PATCHROOT/$p")"
+  wget -q -O "$PATCHROOT/$p" "$fetch" || curl -sL -o "$PATCHROOT/$p" "$fetch" || { echo "download failed"; exit 1; }
+  local n=0 last=0 first=0 line="" f=""
+  while IFS= read -r line; do
+    n=$((n+1))
+    f="${line%% *}"
+    [ -n "$f" ] || continue
+    case "$f" in
+      \#*) continue ;;
+    esac
+    if [ "$first" -eq 0 ]; then first=$n; fi
+    if grep -qxF "$f" "$STATUS" 2>/dev/null; then
+      last=$n
+    fi
+  done < "$SERIES"
+  if [ "$last" -gt 0 ]; then
+    awk -v after="$last" -v p="$p" 'NR == after { print; print p; next } { print }' "$SERIES" > "$SERIES.tmp" && mv "$SERIES.tmp" "$SERIES"
+  elif [ "$first" -gt 0 ]; then
+    awk -v before="$first" -v p="$p" 'NR == before { print p } { print }' "$SERIES" > "$SERIES.tmp" && mv "$SERIES.tmp" "$SERIES"
+  else
+    { echo "$p"; cat "$SERIES"; } > "$SERIES.tmp" && mv "$SERIES.tmp" "$SERIES"
+  fi
+  echo "imported $p"
+}
+
 qgo() {
   must_clean
   local name="$1" idx=0 n=0 line=""
@@ -268,8 +312,17 @@ export_head() {
 
 qref() {
   check_identity
-  git add -A
+  git add -A -- . ':(exclude)*.rej'
   git commit -q --amend --no-edit --allow-empty
+  export_head
+}
+
+qmsg() {
+  local msg="$1"
+  [ -n "$msg" ] || { echo "usage: bbq.sh msg <message>"; exit 1; }
+  [ -s "$STATUS" ] || { echo "no patches applied"; exit 1; }
+  check_identity
+  git commit -q --amend -m "$msg"
   export_head
 }
 
@@ -281,10 +334,12 @@ case "${1:-}" in
   new)    qnew "$2" ;;
   del)    qdel "$2" ;;
   ren)    qren "$2" "$3" ;;
+  import) qimport "$2" "$3" ;;
   ref)    qref ;;
+  msg)    qmsg "$2" ;;
   log)    qlog ;;
   fail)   qfailures ;;
   ser)    qseries ;;
   app)    qapp ;;
-  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|go <name>|new <path>|del <path>|ren <old> <new>|ref|log|fail|ser|app}"; exit 1 ;;
+  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|msg <message>|log|fail|ser|app}"; exit 1 ;;
 esac
