@@ -6,33 +6,131 @@ QDIR="$PWD/.git/bbq"; STATUS="$QDIR/status"; BASE="$QDIR/base"
 SERIES="${SERIES:-$PWD/.git/patches/series}"; mkdir -p "$QDIR"
 PATCHROOT="${PATCHROOT:-.git/patches}"
 
-top()   { [ -s "$STATUS" ] && tail -n1 "$STATUS"; }
+top()   { [ -s "$STATUS" ] && tail -n1 "$STATUS" || true; }
 is_clean() { [ -z "$(git status --porcelain | grep -v '\.rej$')" ]; }
 must_clean() { is_clean || { echo "abort: uncommitted changes"; exit 1; }; }
+
+check_identity() { git config --get user.name > /dev/null && git config --get user.email > /dev/null || { echo "abort: git identity (user.name/user.email) not configured"; exit 1; }; }
+
+patch_message() {
+  [ -f "$1" ] || return 0
+  local line="" found=0
+  while IFS= read -r line; do
+    if [ "$found" = 0 ]; then
+      case "$line" in
+        "Subject:"*)
+          echo "${line#Subject:}" | sed -e 's/^ *//' -e 's/^\[PATCH\] //'
+          found=1
+          ;;
+        "#"*|"From "*|"From:"*|"Date:"*) continue ;;
+        *) echo "$line"; found=1 ;;
+      esac
+    else
+      case "$line" in
+        "diff --git "*|"---") return 0 ;;
+        "MIME-Version:"*|"Content-Type:"*|"Content-Transfer-Encoding:"*) continue ;;
+        *) echo "$line" ;;
+      esac
+    fi
+  done < "$1"
+}
+
+patch_subject() { patch_message "$1" | head -n1; }
+
+copy_hints() {
+  [ -f "$1" ] || return 0
+  local line="" src=""
+  while IFS= read -r line; do
+    case "$line" in
+      "copy from "*) src="${line#copy from }" ;;
+      "copy to "*) [ -n "$src" ] && echo "${line#copy to }|$src"; src="" ;;
+    esac
+  done < "$1"
+}
+
+collect_hints() {
+  local patch="$1" commit="$2" parent="$3" hints="$4" d="" s="" bd="" bs=""
+  : > "$hints"
+  while IFS='|' read -r d s; do
+    bd="$(git ls-tree "$commit" -- "$d" 2>/dev/null | awk '{print $3}')"
+    bs="$(git ls-tree "$parent" -- "$s" 2>/dev/null | awk '{print $3}')"
+    if [ -n "$bd" ] && [ "$bd" = "$bs" ]; then
+      echo "$d|$s" >> "$hints"
+    fi
+  done < <(copy_hints "$patch")
+}
+
+rewrite_copy_from() {
+  local diff="$1" hints="$2"
+  awk -v hintfile="$hints" '
+    BEGIN { while ((getline line < hintfile) > 0) { split(line, a, "|"); hints[a[1]] = a[2] } }
+    NR == FNR {
+      if ($0 ~ /^diff --git /) {
+        rest = substr($0, 13); idx = index(rest, " b/")
+        dst = (idx > 0) ? substr(rest, idx + 3) : ""
+      } else if ($0 ~ /^copy from / && dst != "") {
+        has_copy[dst] = 1
+      }
+      next
+    }
+    /^diff --git / {
+      rest = substr($0, 13); idx = index(rest, " b/")
+      if (idx > 0) {
+        dst = substr(rest, idx + 3)
+        if ((dst in hints) && (dst in has_copy)) {
+          print "diff --git a/" hints[dst] " b/" dst
+          prev_dst = dst
+          next
+        }
+      }
+      prev_dst = ""
+      print
+      next
+    }
+    /^copy from / && prev_dst != "" {
+      print "copy from " hints[prev_dst]
+      prev_dst = ""
+      next
+    }
+    { print }
+  ' "$diff" "$diff"
+}
 
 list_series() { grep -vE '^[[:space:]]*(#|$)' "$SERIES" | awk '{print $1}'; }
 
 next_patch() {
-  local cur="$(top)" seen=0 p=""
+  local cur="$(top)" p=""
   for p in $(list_series); do
-    if [ "$seen" = 1 ]; then echo "$p"; return 0; fi
-    if [ -z "$cur" ] || [ "$(basename "$p")" = "$cur" ]; then seen=1; fi
+    if [ -z "$cur" ]; then
+      echo "$p"
+      return 0
+    fi
+    if [ "$p" = "$cur" ]; then
+      cur=""
+    fi
   done
   return 0
 }
 
 apply_patch() {
-  echo "applying $(basename "$1")"
-  if ! git apply --reject "$PATCHROOT/$1"; then
+  check_identity
+  echo "applying $1"
+  if ! git apply --reject "$PATCHROOT/$1" 2> "$QDIR/apply.log"; then
     echo "patch failed, hunks saved:"
+    cat "$QDIR/apply.log"
     find . -name '*.rej' -not -path './.git/*' -print
     git reset -q --hard
     return 1
   fi
+  rm -f "$QDIR/apply.log"
   find . -name '*.rej' -not -path './.git/*' -delete
   git add -A
-  git commit -q -m "$(basename "$1")"
-  echo "$(basename "$1")" >> "$STATUS"
+  if ! patch_message "$PATCHROOT/$1" | git commit -q -F -; then
+    echo "commit failed, rolling back"
+    git reset -q --hard
+    return 1
+  fi
+  echo "$1" >> "$STATUS"
 }
 
 push_one() {
@@ -44,11 +142,16 @@ push_one() {
 
 pop_one() {
   must_clean
-  [ -s "$STATUS" ] || { echo "no patches applied"; exit 1; }
-  [ "$(git log -1 --format=%s)" = "$(top)" ] || { echo "state file out of sync"; exit 1; }
+  [ -s "$STATUS" ] || { echo "no patches applied"; return 0; }
+  [ "$(git rev-parse HEAD)" != "$(cat "$BASE")" ] || { echo "state file out of sync"; exit 1; }
+  [ -f "$PATCHROOT/$(top)" ] || { echo "state file out of sync"; exit 1; }
+  local subj="$(patch_subject "$PATCHROOT/$(top)")"
+  if [ -n "$subj" ]; then
+    [ "$(git log -1 --format=%s)" = "$subj" ] || { echo "state file out of sync"; exit 1; }
+  fi
   git reset -q --hard HEAD~1
   sed -i '$d' "$STATUS"
-  echo "now at: $(top)"
+  [ -s "$STATUS" ] && echo "now at: $(top)" || echo "no patches applied"
 }
 
 pop_all() {
@@ -84,26 +187,36 @@ init() {
 }
 
 qnew() {
-  local name="$1" path="$PATCHROOT/$name"
+  local name="$1"
+  local path="$PATCHROOT/$name"
   [ -n "$name" ] || { echo "usage: bbq.sh new <path-under-patches>"; exit 1; }
+  check_identity
   must_clean
   mkdir -p "$(dirname "$path")"
   git commit -q --allow-empty -m "$(basename "$name")"
-  echo "$(basename "$name")" >> "$STATUS"
+  echo "$name" >> "$STATUS"
   echo "$name" >> "$SERIES"
   touch "$path"
   echo "created $name, added to series"
 }
 
 export_head() {
-  local name="$(git log -1 --format=%s)"
-  local path="$(grep "/$name\.patch$" "$SERIES" | head -n1)"
-  [ -n "$path" ] || { echo "patch $name not in series"; exit 1; }
-  git format-patch -1 --stdout HEAD > "$PATCHROOT/$path"
-  echo "exported $PATCHROOT/$path"
+  local name="$(top)"
+  local path="$PATCHROOT/$name"
+  [ -n "$name" ] || { echo "no patches applied"; exit 1; }
+  local hints="$QDIR/hints" diff="$QDIR/export.diff"
+  collect_hints "$path" HEAD HEAD~1 "$hints"
+  git diff --find-copies-harder HEAD~1 HEAD -U4 > "$diff"
+  {
+    git log -1 --format='From %H Mon Sep 17 00:00:00 2001%nFrom: %an <%ae>%nDate: %ad%nSubject: %s%n%n%b' HEAD
+    echo "---"
+    rewrite_copy_from "$diff" "$hints"
+  } > "$path"
+  echo "exported $path"
 }
 
 qref() {
+  check_identity
   git add -A
   git commit -q --amend --no-edit --allow-empty
   export_head
@@ -111,14 +224,20 @@ qref() {
 
 qexport_all() {
   must_clean
-  local base="$(cat "$BASE")" name="" c="" path=""
+  local base="$(cat "$BASE")" name="" c=""
+  local hints="$QDIR/hints" diff="$QDIR/export.diff"
   git rev-list --reverse "$base..HEAD" > "$QDIR/commits"
   while IFS= read -r name; do
     IFS= read -r c < "$QDIR/commits" || { echo "series longer than history"; exit 1; }
     sed -i '1d' "$QDIR/commits"
-    path="$(grep "/$name\.patch$" "$SERIES" | head -n1)"
-    git format-patch -1 --stdout "$c" > "$PATCHROOT/$path"
-    echo "exported $PATCHROOT/$path"
+    collect_hints "$PATCHROOT/$name" "$c" "$c~1" "$hints"
+    git diff --find-copies-harder "$c~1" "$c" -U4 > "$diff"
+    {
+      git log -1 --format='From %H Mon Sep 17 00:00:00 2001%nFrom: %an <%ae>%nDate: %ad%nSubject: %s%n%n%b' "$c"
+      echo "---"
+      rewrite_copy_from "$diff" "$hints"
+    } > "$PATCHROOT/$name"
+    echo "exported $PATCHROOT/$name"
   done < "$STATUS"
 }
 
