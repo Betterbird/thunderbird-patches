@@ -1,6 +1,6 @@
 #!/bin/bash
 # bbq.sh — Betterbird patch queue on git apply --reject
-# usage: bbq.sh {push[-a]|pop[-a]|go <name>|new <path>|ref|log|fail|ser|app}
+# usage: bbq.sh {push[-a]|pop[-a]|go <name>|new <path>|del <path>|ren <old> <new>|ref|log|fail|ser|app}
 set -e
 QDIR="$PWD/.git/bbq"; STATUS="$QDIR/status"; BASE="$QDIR/base"
 SERIES="${SERIES:-$PWD/.git/patches/series}"; mkdir -p "$QDIR"
@@ -188,6 +188,28 @@ qapp() {
   cat "$STATUS"
 }
 
+qdel() {
+  local p="$1"
+  [ -n "$p" ] || { echo "usage: bbq.sh del <path>"; exit 1; }
+  list_series | grep -qxF "$p" || { echo "patch $p not in series"; exit 1; }
+  grep -qxF "$p" "$STATUS" 2>/dev/null && { echo "patch $p is applied, cannot delete"; exit 1; }
+  awk -v p="$p" '$1 != p' "$SERIES" > "$SERIES.tmp" && mv "$SERIES.tmp" "$SERIES"
+  rm -f "$PATCHROOT/$p"
+  echo "deleted $p"
+}
+
+qren() {
+  local old="$1" new="$2"
+  [ -n "$old" ] && [ -n "$new" ] || { echo "usage: bbq.sh ren <old-path> <new-path>"; exit 1; }
+  [ -f "$PATCHROOT/$old" ] || { echo "patch $old not found"; exit 1; }
+  grep -qxF "$old" "$STATUS" 2>/dev/null && { echo "patch $old is applied, cannot rename"; exit 1; }
+  [ ! -e "$PATCHROOT/$new" ] || { echo "$new already exists"; exit 1; }
+  mkdir -p "$(dirname "$PATCHROOT/$new")"
+  mv "$PATCHROOT/$old" "$PATCHROOT/$new"
+  awk -v o="$old" -v n="$new" '$1 == o { print n; next } { print }' "$SERIES" > "$SERIES.tmp" && mv "$SERIES.tmp" "$SERIES"
+  echo "renamed $old to $new"
+}
+
 qgo() {
   must_clean
   local name="$1" idx=0 n=0 line=""
@@ -255,10 +277,12 @@ case "${1:-}" in
   pop)    if [ "$2" = "-a" ]; then pop_all; else pop_one; fi ;;
   go)     qgo "$2" ;;
   new)    qnew "$2" ;;
+  del)    qdel "$2" ;;
+  ren)    qren "$2" "$3" ;;
   ref)    qref ;;
   log)    qlog ;;
   fail)   qfailures ;;
   ser)    qseries ;;
   app)    qapp ;;
-  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|go <name>|new <path>|ref|log|fail|ser|app}"; exit 1 ;;
+  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|go <name>|new <path>|del <path>|ren <old> <new>|ref|log|fail|ser|app}"; exit 1 ;;
 esac
