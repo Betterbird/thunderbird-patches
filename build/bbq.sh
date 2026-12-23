@@ -1,6 +1,6 @@
 #!/bin/bash
 # bbq.sh — Betterbird patch queue on git apply --reject
-# usage: bbq.sh {push[-a]|pop[-a]|go <name>|new <path>|ref|export -a|series|applied}
+# usage: bbq.sh {push[-a]|pop[-a]|go <name>|new <path>|ref|log|fail|ser|app}
 set -e
 QDIR="$PWD/.git/bbq"; STATUS="$QDIR/status"; BASE="$QDIR/base"
 SERIES="${SERIES:-$PWD/.git/patches/series}"; mkdir -p "$QDIR"
@@ -161,6 +161,33 @@ pop_all() {
   echo "all patches popped"
 }
 
+qlog() {
+  [ -f "$BASE" ] || { echo "no queue initialised"; return 0; }
+  local out="$(git log --oneline --reverse "$(cat "$BASE")..HEAD")"
+  [ -n "$out" ] && echo "$out" || echo "no patches applied"
+}
+
+qfailures() {
+  [ -f "$QDIR/apply.log" ] || { echo "no apply log"; return 0; }
+  cat "$QDIR/apply.log"
+}
+
+qseries() {
+  local p=""
+  for p in $(list_series); do
+    if grep -qxF "$p" "$STATUS" 2>/dev/null; then
+      echo "$p (*)"
+    else
+      echo "$p"
+    fi
+  done
+}
+
+qapp() {
+  [ -s "$STATUS" ] || { echo "no patches applied"; return 0; }
+  cat "$STATUS"
+}
+
 qgo() {
   must_clean
   local name="$1" idx=0 n=0 line=""
@@ -222,25 +249,6 @@ qref() {
   export_head
 }
 
-qexport_all() {
-  must_clean
-  local base="$(cat "$BASE")" name="" c=""
-  local hints="$QDIR/hints" diff="$QDIR/export.diff"
-  git rev-list --reverse "$base..HEAD" > "$QDIR/commits"
-  while IFS= read -r name; do
-    IFS= read -r c < "$QDIR/commits" || { echo "series longer than history"; exit 1; }
-    sed -i '1d' "$QDIR/commits"
-    collect_hints "$PATCHROOT/$name" "$c" "$c~1" "$hints"
-    git diff --find-copies-harder "$c~1" "$c" -U4 > "$diff"
-    {
-      git log -1 --format='From %H Mon Sep 17 00:00:00 2001%nFrom: %an <%ae>%nDate: %ad%nSubject: %s%n%n%b' "$c"
-      echo "---"
-      rewrite_copy_from "$diff" "$hints"
-    } > "$PATCHROOT/$name"
-    echo "exported $PATCHROOT/$name"
-  done < "$STATUS"
-}
-
 case "${1:-}" in
   init)   init ;;
   push)   if [ "$2" = "-a" ]; then while [ -n "$(next_patch)" ]; do push_one; done; else push_one; fi ;;
@@ -248,8 +256,9 @@ case "${1:-}" in
   go)     qgo "$2" ;;
   new)    qnew "$2" ;;
   ref)    qref ;;
-  export) [ "$2" = "-a" ] && qexport_all ;;
-  series) list_series ;;
-  applied) cat "$STATUS" 2>/dev/null ;;
-  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|go <name>|new <path>|ref|export -a|series|applied}"; exit 1 ;;
+  log)    qlog ;;
+  fail)   qfailures ;;
+  ser)    qseries ;;
+  app)    qapp ;;
+  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|go <name>|new <path>|ref|log|fail|ser|app}"; exit 1 ;;
 esac

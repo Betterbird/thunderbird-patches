@@ -209,11 +209,11 @@ echo
 echo "======================================================="
 echo "Pushing all patches"
 ../bbq.sh push -a
-../bbq.sh applied
+../bbq.sh ser
 
 cd comm
 ../../bbq.sh push -a
-../../bbq.sh applied
+../../bbq.sh ser
 cd ..
 
 if [ "$APPLY" = "apply" ]; then
