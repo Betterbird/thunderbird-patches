@@ -1,0 +1,69 @@
+# HG changeset patch
+# User Welpy-cw <58345540+Welpy-cw@users.noreply.github.com>
+# Date 1798148428 -3600
+# Node ID c5caa17de57d73f85502d1d280619b6cc1672db4
+# Parent  382633348f9c50d62eff2b689df4500a6c17eaf9
+Bug 2095305 - Don't let new threads overwrite the cached hits of saved searches. r=babolivier
+
+Each message database caches the hits of a saved search or unified folder in a
+table. The id of that table was the highest table id in the scope of the headers
+plus one. Thread tables are in the same scope and have the key of their first
+message as id. If the next message started a new thread, its key was often that
+id, and the thread took over the table with the cached hits.
+
+The view of the saved search then no longer recognised the messages it had
+listed from the cache, and listed them again when the search found them. Since
+bug 1830145, the database also keeps using the table after it was taken over.
+This made the duplicates persist when opening the folder again, and some
+messages could be missing.
+
+Give these tables their own scope. Hits cached by older versions are not used
+anymore, the cache is rebuilt when the saved search is opened.
+
+Same approach as https://github.com/Betterbird/thunderbird-patches/commit/9b9fdabfa4179d15940ea14626e88f13cc508de8
+
+Differential Revision: https://phabricator.services.mozilla.com/D349823
+
+diff --git a/mailnews/db/msgdb/src/nsMsgDatabase.cpp b/mailnews/db/msgdb/src/nsMsgDatabase.cpp
+--- a/mailnews/db/msgdb/src/nsMsgDatabase.cpp
++++ b/mailnews/db/msgdb/src/nsMsgDatabase.cpp
+@@ -1542,8 +1542,10 @@ const char* kThreadTableKind = "ns:msg:d
+ const char* kThreadHdrsScope =
+     "ns:msg:db:row:scope:threads:all";  // scope for all threads table
+ const char* kAllThreadsTableKind =
+     "ns:msg:db:table:kind:allthreads";  // kind for table of all threads
++const char* kSearchResultsScope =
++    "ns:msg:db:row:scope:results:all";  // scope for cached search hits
+ const char* kSubjectColumnName = "subject";
+ const char* kSenderColumnName = "sender";
+ const char* kMessageIdColumnName = "message-id";
+ const char* kReferencesColumnName = "references";
+@@ -4989,15 +4991,23 @@ nsresult nsMsgDatabase::GetSearchResults
+   mdb_count numTables;
+   mdb_bool mustBeUnique;
+   NS_ENSURE_TRUE(m_mdbStore, NS_ERROR_NULL_POINTER);
+ 
+-  nsresult err = m_mdbStore->StringToToken(
++  // These tables need their own scope. Thread tables are in the scope of the
++  // headers and have message keys as ids, so a new thread would take over a
++  // search results table there if its id is the key of the new message.
++  mdb_scope scopeToken;
++  nsresult err =
++      m_mdbStore->StringToToken(GetEnv(), kSearchResultsScope, &scopeToken);
++  NS_ENSURE_SUCCESS(err, err);
++
++  err = m_mdbStore->StringToToken(
+       GetEnv(), PromiseFlatCString(searchFolderUri).get(), &kindToken);
+-  err = m_mdbStore->GetTableKind(GetEnv(), m_hdrRowScopeToken, kindToken,
+-                                 &numTables, &mustBeUnique, table);
++  err = m_mdbStore->GetTableKind(GetEnv(), scopeToken, kindToken, &numTables,
++                                 &mustBeUnique, table);
+   if ((!*table || NS_FAILED(err)) && createIfMissing) {
+-    err = m_mdbStore->NewTable(GetEnv(), m_hdrRowScopeToken, kindToken, true,
+-                               nullptr, table);
++    err = m_mdbStore->NewTable(GetEnv(), scopeToken, kindToken, true, nullptr,
++                               table);
+   }
+ 
+   return *table ? err : NS_ERROR_FAILURE;
+ }
