@@ -19,6 +19,7 @@ patch_message() {
     if [ "$found" = 0 ]; then
       case "$line" in
         "diff --git "*) return 0 ;;
+        ""|[[:space:]]*) continue ;;
         "Subject:"*)
           echo "${line#Subject:}" | sed -e 's/^ *//' -e 's/^\[PATCH\] //'
           found=1
