@@ -1,6 +1,6 @@
 #!/bin/bash
 # bbq.sh — Betterbird patch queue on git apply --reject
-# usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|purge|st}
+# usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new [-m <message>] <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|purge|st}
 set -e
 QDIR="$PWD/.git/bbq"; STATUS="$QDIR/status"; BASE="$QDIR/base"
 SERIES="${SERIES:-$PWD/.git/patches/series}"; mkdir -p "$QDIR"
@@ -274,18 +274,8 @@ qren() {
   echo "renamed $old to $new"
 }
 
-qimport() {
-  local url="$1" p="$2"
-  [ -n "$url" ] && [ -n "$p" ] || { echo "usage: bbq.sh import <url> <path-under-patches>"; exit 1; }
-  local fetch="$url"
-  case "$fetch" in
-    */rev/*) fetch="${fetch/\/rev\//\/raw-rev\/}" ;;
-  esac
-  [ -e "$PATCHROOT/$p" ] && { echo "$p already exists"; exit 1; }
-  list_series | grep -qxF "$p" && { echo "$p already in series"; exit 1; }
-  mkdir -p "$(dirname "$PATCHROOT/$p")"
-  wget -q -O "$PATCHROOT/$p" "$fetch" || curl -sL -o "$PATCHROOT/$p" "$fetch" || { echo "download failed"; exit 1; }
-  local n=0 last=0 first=0 line="" f=""
+insert_series() {
+  local p="$1" n=0 last=0 first=0 line="" f=""
   while IFS= read -r line; do
     n=$((n+1))
     f="${line%% *}"
@@ -305,6 +295,20 @@ qimport() {
   else
     { echo "$p"; cat "$SERIES"; } > "$SERIES.tmp" && mv "$SERIES.tmp" "$SERIES"
   fi
+}
+
+qimport() {
+  local url="$1" p="$2"
+  [ -n "$url" ] && [ -n "$p" ] || { echo "usage: bbq.sh import <url> <path-under-patches>"; exit 1; }
+  local fetch="$url"
+  case "$fetch" in
+    */rev/*) fetch="${fetch/\/rev\//\/raw-rev\/}" ;;
+  esac
+  [ -e "$PATCHROOT/$p" ] && { echo "$p already exists"; exit 1; }
+  list_series | grep -qxF "$p" && { echo "$p already in series"; exit 1; }
+  mkdir -p "$(dirname "$PATCHROOT/$p")"
+  wget -q -O "$PATCHROOT/$p" "$fetch" || curl -sL -o "$PATCHROOT/$p" "$fetch" || { echo "download failed"; exit 1; }
+  insert_series "$p"
   echo "imported $p"
 }
 
@@ -335,16 +339,33 @@ init() {
 }
 
 qnew() {
-  local name="$1"
+  local msg="" name=""
+  if [ "$1" = "-m" ]; then
+    msg="$2"
+    name="$3"
+  else
+    name="$1"
+  fi
+  [ -n "$name" ] || { echo "usage: bbq.sh new [-m <message>] <path-under-patches>"; exit 1; }
+  case "$name" in
+    *.patch) ;;
+    *) echo "patch path must end in .patch"; exit 1 ;;
+  esac
   local path="$PATCHROOT/$name"
-  [ -n "$name" ] || { echo "usage: bbq.sh new <path-under-patches>"; exit 1; }
   check_identity
-  must_clean
   mkdir -p "$(dirname "$path")"
-  git commit -q --allow-empty -m "$(basename "$name")"
+  git add -A -- . ':(exclude)*.rej'
+  if [ -n "$msg" ]; then
+    git commit -q --allow-empty -m "$msg"
+  else
+    git commit -q --allow-empty -m "$(basename "$name")"
+  fi
   echo "$name" >> "$STATUS"
-  echo "$name" >> "$SERIES"
-  touch "$path"
+  insert_series "$name"
+  {
+    echo "# Git commit patch"
+    [ -n "$msg" ] && echo "$msg"
+  } > "$path"
   echo "created $name, added to series"
 }
 
@@ -419,7 +440,7 @@ case "${1:-}" in
   purge)  qclean ;;
   st)     qst ;;
   go)     qgo "$2" ;;
-  new)    qnew "$2" ;;
+  new)    shift; qnew "$@" ;;
   del)    qdel "$2" ;;
   ren)    qren "$2" "$3" ;;
   import) qimport "$2" "$3" ;;
@@ -430,5 +451,5 @@ case "${1:-}" in
   fail)   qfailures ;;
   ser)    qseries ;;
   app)    qapp ;;
-  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|purge|st}"; exit 1 ;;
+  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new [-m <message>] <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|purge|st}"; exit 1 ;;
 esac

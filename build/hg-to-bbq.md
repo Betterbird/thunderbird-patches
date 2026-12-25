@@ -9,7 +9,7 @@
 | `hg qpop` | `bbq pop` |
 | `hg qpop -a` | `bbq pop -a` |
 | `hg qgoto <patch>` | `bbq go <path>` |
-| `hg qnew <name>` | `bbq new <path>` |
+| `hg qnew -m <msg> <name>` | `bbq new [-m <message>] <path>` |
 | `hg qdelete <patch>` | `bbq del <path>` |
 | `hg qrename <old> <new>` | `bbq ren <old> <new>` |
 | `hg qimport <url> -n <path>` | `bbq import <url> <path>` |
