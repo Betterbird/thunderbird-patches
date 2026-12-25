@@ -1,6 +1,6 @@
 #!/bin/bash
 # bbq.sh — Betterbird patch queue on git apply --reject
-# usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|reset [<file>...]|clean|st}
+# usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|clean|st}
 set -e
 QDIR="$PWD/.git/bbq"; STATUS="$QDIR/status"; BASE="$QDIR/base"
 SERIES="${SERIES:-$PWD/.git/patches/series}"; mkdir -p "$QDIR"
@@ -159,7 +159,7 @@ pop_one() {
   [ -f "$PATCHROOT/$(top)" ] || { echo "state file out of sync"; exit 1; }
   local subj="$(patch_subject "$PATCHROOT/$(top)")"
   if [ -n "$subj" ]; then
-    [ "$(git log -1 --format=%s)" = "$subj" ] || { echo "state file out of sync"; exit 1; }
+    [ "$(git log -1 --format=%B | head -n1)" = "$subj" ] || { echo "state file out of sync"; exit 1; }
   fi
   git reset -q --hard HEAD~1
   sed -i '$d' "$STATUS"
@@ -217,13 +217,13 @@ qupdate() {
   init
 }
 
-qreset() {
+qrevert() {
   if [ "$#" -gt 0 ]; then
     git reset -q --hard -- "$@"
   else
     git reset -q --hard
   fi
-  echo "reset done"
+  echo "revert done"
 }
 
 qclean() {
@@ -399,7 +399,7 @@ case "${1:-}" in
   push)   if [ "$2" = "-a" ]; then while [ -n "$(next_patch)" ]; do push_one; done; else push_one; fi ;;
   pop)    if [ "$2" = "-a" ]; then pop_all; else pop_one; fi ;;
   update) qupdate "$2" ;;
-  reset)  shift; qreset "$@" ;;
+  revert) shift; qrevert "$@" ;;
   clean)  qclean ;;
   st)     qst ;;
   go)     qgo "$2" ;;
@@ -414,5 +414,5 @@ case "${1:-}" in
   fail)   qfailures ;;
   ser)    qseries ;;
   app)    qapp ;;
-  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|reset [<file>...]|clean|st}"; exit 1 ;;
+  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|clean|st}"; exit 1 ;;
 esac
