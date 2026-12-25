@@ -1,6 +1,6 @@
 #!/bin/bash
 # bbq.sh — Betterbird patch queue on git apply --reject
-# usage: bbq.sh {push[-a]|pop[-a]|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|msg <message>|log|fail|ser|app}
+# usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|reset [<file>...]|clean|st}
 set -e
 QDIR="$PWD/.git/bbq"; STATUS="$QDIR/status"; BASE="$QDIR/base"
 SERIES="${SERIES:-$PWD/.git/patches/series}"; mkdir -p "$QDIR"
@@ -145,6 +145,7 @@ apply_patch() {
 
 push_one() {
   must_clean
+  git merge-base --is-ancestor "$(cat "$BASE")" HEAD 2>/dev/null || { echo "base out of sync, run bbq init"; exit 1; }
   local next="$(next_patch)"
   [ -n "$next" ] || { echo "all patches applied"; return 0; }
   apply_patch "$next"
@@ -166,6 +167,13 @@ pop_one() {
 
 pop_all() {
   must_clean
+  [ -f "$BASE" ] || { echo "no queue initialised"; return 0; }
+  [ -s "$STATUS" ] || { echo "no patches applied"; return 0; }
+  if [ "$(git rev-parse HEAD)" != "$(cat "$BASE")" ]; then
+    local applied=$(wc -l < "$STATUS")
+    local commits=$(git rev-list --count "$(cat "$BASE")..HEAD")
+    [ "$applied" = "$commits" ] || { echo "state file out of sync"; exit 1; }
+  fi
   git reset -q --hard "$(cat "$BASE")"
   : > "$STATUS"
   echo "all patches popped"
@@ -196,6 +204,33 @@ qseries() {
 qapp() {
   [ -s "$STATUS" ] || { echo "no patches applied"; return 0; }
   cat "$STATUS"
+}
+
+qupdate() {
+  local rev="$1"
+  [ -n "$rev" ] || { echo "usage: bbq.sh update <rev>"; exit 1; }
+  [ -s "$STATUS" ] && { echo "patches applied, pop them first"; exit 1; }
+  git fetch origin "$rev"
+  git config advice.detachedHead false
+  git checkout "$rev"
+  init
+}
+
+qreset() {
+  if [ "$#" -gt 0 ]; then
+    git reset -q --hard -- "$@"
+  else
+    git reset -q --hard
+  fi
+  echo "reset done"
+}
+
+qclean() {
+  git clean -fd
+}
+
+qst() {
+  git status
 }
 
 qdel() {
@@ -293,21 +328,46 @@ qnew() {
   echo "created $name, added to series"
 }
 
+emit_export() {
+  local c="$1" patch="$2"
+  local hints="$QDIR/hints" diff="$QDIR/export.diff"
+  if [ -n "$patch" ]; then
+    collect_hints "$patch" "$c" "$c~1" "$hints"
+  fi
+  git diff --find-copies-harder "$c~1" "$c" -U4 > "$diff"
+  echo "# Git commit patch"
+  git log -1 --format='# User %an <%ae>' "$c"
+  echo "# Date $(git log -1 --format='%ai' "$c")"
+  git log -1 --format='%B' "$c"
+  if [ -n "$patch" ]; then
+    rewrite_copy_from "$diff" "$hints"
+  else
+    cat "$diff"
+  fi
+}
+
 export_head() {
   local name="$(top)"
   local path="$PATCHROOT/$name"
   [ -n "$name" ] || { echo "no patches applied"; exit 1; }
-  local hints="$QDIR/hints" diff="$QDIR/export.diff"
-  collect_hints "$path" HEAD HEAD~1 "$hints"
-  git diff --find-copies-harder HEAD~1 HEAD -U4 > "$diff"
-  {
-    echo "# Git commit patch"
-    git log -1 --format='# User %an <%ae>' HEAD
-    echo "# Date $(git log -1 --format='%ai' HEAD)"
-    git log -1 --format='%B' HEAD
-    rewrite_copy_from "$diff" "$hints"
-  } > "$path"
+  emit_export HEAD "$path" > "$path"
   echo "exported $path"
+}
+
+qexport() {
+  local arg="$1" c="" name=""
+  [ -n "$arg" ] || { echo "usage: bbq.sh export <patch-path|commit>"; exit 1; }
+  if grep -qxF "$arg" "$STATUS" 2>/dev/null; then
+    name="$arg"
+    local n=$(grep -nxF "$arg" "$STATUS" | head -n1 | cut -d: -f1)
+    c="$(git rev-list --reverse "$(cat "$BASE")..HEAD" | sed -n "${n}p")"
+  elif list_series | grep -qxF "$arg"; then
+    echo "patch $arg not applied"
+    exit 1
+  else
+    c="$(git rev-parse --verify "$arg^{commit}" 2>/dev/null)" || { echo "no such patch or commit: $arg"; exit 1; }
+  fi
+  emit_export "$c" "${name:+$PATCHROOT/$name}"
 }
 
 qref() {
@@ -330,16 +390,21 @@ case "${1:-}" in
   init)   init ;;
   push)   if [ "$2" = "-a" ]; then while [ -n "$(next_patch)" ]; do push_one; done; else push_one; fi ;;
   pop)    if [ "$2" = "-a" ]; then pop_all; else pop_one; fi ;;
+  update) qupdate "$2" ;;
+  reset)  shift; qreset "$@" ;;
+  clean)  qclean ;;
+  st)     qst ;;
   go)     qgo "$2" ;;
   new)    qnew "$2" ;;
   del)    qdel "$2" ;;
   ren)    qren "$2" "$3" ;;
   import) qimport "$2" "$3" ;;
   ref)    qref ;;
+  export) qexport "$2" ;;
   msg)    qmsg "$2" ;;
   log)    qlog ;;
   fail)   qfailures ;;
   ser)    qseries ;;
   app)    qapp ;;
-  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|msg <message>|log|fail|ser|app}"; exit 1 ;;
+  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|reset [<file>...]|clean|st}"; exit 1 ;;
 esac

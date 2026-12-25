@@ -118,12 +118,12 @@ set -e # fail on failing commands
 echo
 echo "======================================================="
 echo "Removing old patches from $MOZILLA_DIR and updating"
-git fetch origin $MOZILLA_REV
 git reset --hard
 git clean -fd
 if [ -f .git/bbq/base ]; then
   ../bbq.sh pop -a
 fi
+git fetch origin $MOZILLA_REV
 git config advice.detachedHead false
 git checkout $MOZILLA_REV
 ../bbq.sh init
@@ -139,12 +139,12 @@ cd comm
 echo
 echo "======================================================="
 echo "Removing old patches from $MOZILLA_DIR/comm and updating"
-git fetch origin $COMM_REV
 git reset --hard
 git clean -fd
 if [ -f .git/bbq/base ]; then
   ../../bbq.sh pop -a
 fi
+git fetch origin $COMM_REV
 git config advice.detachedHead false
 git checkout $COMM_REV
 ../../bbq.sh init
