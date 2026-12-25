@@ -228,10 +228,17 @@ qreset() {
 
 qclean() {
   git clean -fd
+  find . -name '*.rej' -not -path './.git/*' -delete
 }
 
 qst() {
   git status
+  local rej="$(find . -name '*.rej' -not -path './.git/*' -print)"
+  if [ -n "$rej" ]; then
+    echo
+    echo "Rejected hunks (.rej):"
+    echo "$rej"
+  fi
 }
 
 qdel() {
