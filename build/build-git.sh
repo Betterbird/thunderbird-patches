@@ -93,12 +93,12 @@ else
   echo
   echo "======================================================="
   echo "Cloning $MOZILLA_REPO"
-  git clone --single-branch --branch release --filter=blob:none $MOZILLA_REPO $MOZILLA_DIR || exit 1
+  git -c core.autocrlf=false clone --single-branch --branch release --filter=blob:none $MOZILLA_REPO $MOZILLA_DIR || exit 1
   echo
   echo "======================================================="
   echo "Cloning $COMM_REPO"
   cd $MOZILLA_DIR
-  git clone --single-branch --branch release --filter=blob:none $COMM_REPO comm || exit 1
+  git -c core.autocrlf=false clone --single-branch --branch release --filter=blob:none $COMM_REPO comm || exit 1
 fi
 
 if [ "$UNAME" = "Windows" ] && [ "$DELRES" = "delres" ] && [ -d obj-x86_64-pc-windows-msvc ]; then

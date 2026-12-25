@@ -319,6 +319,7 @@ init() {
   git rev-parse HEAD > "$BASE"
   : > "$STATUS"
   [ -f "$SERIES" ] || { mkdir -p "$(dirname "$SERIES")"; touch "$SERIES"; }
+  git config core.autocrlf false
   echo "queue initialised, base: $(cat "$BASE")"
 }
 
