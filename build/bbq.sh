@@ -45,11 +45,16 @@ patch_subject() { patch_message "$1" | head -n1; }
 
 copy_hints() {
   [ -f "$1" ] || return 0
-  local line="" src=""
+  local line="" src="" dst=""
   while IFS= read -r line; do
     case "$line" in
-      "copy from "*) src="${line#copy from }" ;;
-      "copy to "*) [ -n "$src" ] && echo "${line#copy to }|$src"; src="" ;;
+      "copy from "*) src="${line#copy from }"; src="${src%$'\r'}" ;;
+      "copy to "*)
+        dst="${line#copy to }"
+        dst="${dst%$'\r'}"
+        [ -n "$src" ] && echo "$dst|$src"
+        src=""
+        ;;
     esac
   done < "$1"
 }
@@ -69,11 +74,15 @@ collect_hints() {
 rewrite_copy_from() {
   local diff="$1" hints="$2"
   awk -v hintfile="$hints" '
-    BEGIN { while ((getline line < hintfile) > 0) { split(line, a, "|"); hints[a[1]] = a[2] } }
+    BEGIN {
+      BINMODE = 3
+      while ((getline line < hintfile) > 0) { split(line, a, "|"); hints[a[1]] = a[2] }
+    }
     NR == FNR {
       if ($0 ~ /^diff --git /) {
         rest = substr($0, 13); idx = index(rest, " b/")
         dst = (idx > 0) ? substr(rest, idx + 3) : ""
+        gsub(/[[:space:]]+$/, "", dst)
       } else if ($0 ~ /^copy from / && dst != "") {
         has_copy[dst] = 1
       }
@@ -83,6 +92,7 @@ rewrite_copy_from() {
       rest = substr($0, 13); idx = index(rest, " b/")
       if (idx > 0) {
         dst = substr(rest, idx + 3)
+        gsub(/[[:space:]]+$/, "", dst)
         if ((dst in hints) && (dst in has_copy)) {
           print "diff --git a/" hints[dst] " b/" dst
           prev_dst = dst
@@ -359,7 +369,8 @@ export_head() {
   local name="$(top)"
   local path="$PATCHROOT/$name"
   [ -n "$name" ] || { echo "no patches applied"; exit 1; }
-  emit_export HEAD "$path" > "$path"
+  emit_export HEAD "$path" > "$QDIR/export.out"
+  mv "$QDIR/export.out" "$path"
   echo "exported $path"
 }
 
