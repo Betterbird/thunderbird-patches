@@ -131,6 +131,7 @@ next_patch() {
 apply_patch() {
   check_identity
   [ -f "$PATCHROOT/$1" ] || { echo "patch file $1 not found"; return 1; }
+  find . -name '*.rej' -not -path './.git/*' -delete
   echo "applying $1"
   if ! git apply --reject "$PATCHROOT/$1" 2> "$QDIR/apply.log"; then
     echo "patch failed, hunks saved:"
@@ -139,12 +140,11 @@ apply_patch() {
     git add -A -- . ':(exclude)*.rej'
     if commit_message "$PATCHROOT/$1" | git commit -q --allow-empty -F -; then
       echo "$1" >> "$STATUS"
-      echo "partially applied, fix up and run ref"
+      echo "partially applied, fix up and refresh $1"
     fi
     return 1
   fi
   rm -f "$QDIR/apply.log"
-  find . -name '*.rej' -not -path './.git/*' -delete
   git add -A
   if ! commit_message "$PATCHROOT/$1" | git commit -q -F -; then
     echo "commit failed, rolling back"
