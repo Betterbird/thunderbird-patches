@@ -135,6 +135,13 @@ apply_patch() {
   find . -name '*.rej' -not -path './.git/*' -delete
   echo "applying $1"
   if ! git apply --reject "$PATCHROOT/$1" 2> "$QDIR/apply.log"; then
+    if grep -q "No valid patches in input" "$QDIR/apply.log"; then
+      rm -f "$QDIR/apply.log"
+      if commit_message "$PATCHROOT/$1" | git commit -q --allow-empty -F -; then
+        echo "$1" >> "$STATUS"
+      fi
+      return 0
+    fi
     echo "patch failed, hunks saved:"
     cat "$QDIR/apply.log"
     find . -name '*.rej' -not -path './.git/*' -print
