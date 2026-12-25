@@ -120,6 +120,7 @@ next_patch() {
 
 apply_patch() {
   check_identity
+  [ -f "$PATCHROOT/$1" ] || { echo "patch file $1 not found"; return 1; }
   echo "applying $1"
   if ! git apply --reject "$PATCHROOT/$1" 2> "$QDIR/apply.log"; then
     echo "patch failed, hunks saved:"
