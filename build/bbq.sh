@@ -396,7 +396,10 @@ qmsg() {
 
 case "${1:-}" in
   init)   init ;;
-  push)   if [ "$2" = "-a" ]; then while [ -n "$(next_patch)" ]; do push_one; done; else push_one; fi ;;
+  push)   if [ "$2" = "-a" ]; then
+            while [ -n "$(next_patch)" ]; do push_one; done
+            [ -n "$(next_patch)" ] || echo "all patches applied"
+          else push_one; fi ;;
   pop)    if [ "$2" = "-a" ]; then pop_all; else pop_one; fi ;;
   update) qupdate "$2" ;;
   revert) shift; qrevert "$@" ;;
