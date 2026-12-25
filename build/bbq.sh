@@ -1,6 +1,6 @@
 #!/bin/bash
 # bbq.sh — Betterbird patch queue on git apply --reject
-# usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|clean|st}
+# usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|purge|st}
 set -e
 QDIR="$PWD/.git/bbq"; STATUS="$QDIR/status"; BASE="$QDIR/base"
 SERIES="${SERIES:-$PWD/.git/patches/series}"; mkdir -p "$QDIR"
@@ -415,7 +415,7 @@ case "${1:-}" in
   pop)    if [ "$2" = "-a" ]; then pop_all; else pop_one; fi ;;
   update) qupdate "$2" ;;
   revert) shift; qrevert "$@" ;;
-  clean)  qclean ;;
+  purge)  qclean ;;
   st)     qst ;;
   go)     qgo "$2" ;;
   new)    qnew "$2" ;;
@@ -429,5 +429,5 @@ case "${1:-}" in
   fail)   qfailures ;;
   ser)    qseries ;;
   app)    qapp ;;
-  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|clean|st}"; exit 1 ;;
+  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|purge|st}"; exit 1 ;;
 esac
