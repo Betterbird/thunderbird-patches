@@ -12,6 +12,7 @@
 | `hg qnew -m <msg> <name>` | `bbq new [-m <message>] <path>` |
 | `hg qdelete <patch>` | `bbq del <path>` |
 | `hg qrename <old> <new>` | `bbq ren <old> <new>` |
+| `hg qfold <patch>` | `bbq fold <path>` |
 | `hg qimport <url> -n <path>` | `bbq import <url> <path>` |
 | `hg qrefresh` | `bbq ref` |
 | `hg qrefresh -m <msg>` | `bbq msg <message>` |
@@ -28,6 +29,7 @@
 Notes:
 
 - `bbq update <rev>` requires all patches to be popped first (`bbq pop -a`).
+- `bbq new` captures any uncommitted changes into the patch (like `hg qnew -f`).
 - `bbq ser` marks applied patches with `(*)`.
 - A partially failing `bbq push` commits the hunks that applied; fix the files up and run `bbq ref`.
 - `bbq export` writes to stdout, like `hg export`.

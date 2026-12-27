@@ -1,6 +1,6 @@
 #!/bin/bash
 # bbq.sh — Betterbird patch queue on git apply --reject
-# usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new [-m <message>] <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|purge|st}
+# usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new [-m <message>] <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|fold <path>|log|fail|ser|app|revert [<file>...]|purge|st}
 set -e
 QDIR="$PWD/.git/bbq"; STATUS="$QDIR/status"; BASE="$QDIR/base"
 SERIES="${SERIES:-$PWD/.git/patches/series}"; mkdir -p "$QDIR"
@@ -179,6 +179,8 @@ pop_one() {
   if [ -n "$subj" ]; then
     [ "$(git log -1 --format=%B | head -n1)" = "$subj" ] || { echo "state file out of sync"; exit 1; }
   fi
+  local popping="$(top)"
+  echo "popping $popping"
   git reset -q --hard HEAD~1
   sed -i '$d' "$STATUS"
   [ -s "$STATUS" ] && echo "now at: $(top)" || echo "no patches applied"
@@ -432,6 +434,38 @@ qmsg() {
   export_head
 }
 
+qfold() {
+  local name="$1"
+  [ -n "$name" ] || { echo "usage: bbq.sh fold <path>"; exit 1; }
+  [ -s "$STATUS" ] || { echo "no patches applied"; exit 1; }
+  grep -qxF "$name" "$STATUS" 2>/dev/null && { echo "patch $name is applied, pop it first"; exit 1; }
+  list_series | grep -qxF "$name" || { echo "patch $name not in series"; exit 1; }
+  local next="$(next_patch)"
+  [ "$next" = "$name" ] || { echo "patch $name is not the next unapplied patch"; exit 1; }
+  check_identity
+  must_clean
+  echo "folding $name into $(top)"
+  find . -name '*.rej' -not -path './.git/*' -delete
+  if ! git apply --reject "$PATCHROOT/$name" 2> "$QDIR/apply.log"; then
+    echo "patch failed, hunks saved:"
+    cat "$QDIR/apply.log"
+    find . -name '*.rej' -not -path './.git/*' -print
+    echo "partially applied, fix up and refresh $(top)"
+  fi
+  rm -f "$QDIR/apply.log"
+  git add -A -- . ':(exclude)*.rej'
+  local msg2="$(commit_message "$PATCHROOT/$name")"
+  {
+    printf '%s\n' "$(git log -1 --format=%B HEAD)"
+    echo "* * *"
+    echo "$msg2"
+  } | git commit -q --amend --allow-empty -F -
+  export_head quiet
+  awk -v p="$name" '$1 != p' "$SERIES" > "$SERIES.tmp" && mv "$SERIES.tmp" "$SERIES"
+  rm -f "$PATCHROOT/$name"
+  echo "folded $name into $(top)"
+}
+
 case "${1:-}" in
   init)   init ;;
   push)   if [ "$2" = "-a" ]; then
@@ -451,9 +485,10 @@ case "${1:-}" in
   ref)    qref ;;
   export) qexport "$2" ;;
   msg)    qmsg "$2" ;;
+  fold)   qfold "$2" ;;
   log)    qlog ;;
   fail)   qfailures ;;
   ser)    qseries ;;
   app)    qapp ;;
-  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new [-m <message>] <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|log|fail|ser|app|revert [<file>...]|purge|st}"; exit 1 ;;
+  *) echo "usage: bbq.sh {init|push[-a]|pop[-a]|update <rev>|go <name>|new [-m <message>] <path>|del <path>|ren <old> <new>|import <url> <path>|ref|export <patch|commit>|msg <message>|fold <path>|log|fail|ser|app|revert [<file>...]|purge|st}"; exit 1 ;;
 esac
