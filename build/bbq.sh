@@ -369,7 +369,7 @@ qnew() {
   fi
   echo "$name" >> "$STATUS"
   insert_series "$name"
-  export_head
+  export_head quiet
   echo "created $name, added to series"
 }
 
@@ -397,7 +397,7 @@ export_head() {
   [ -n "$name" ] || { echo "no patches applied"; exit 1; }
   emit_export HEAD "$path" > "$QDIR/export.out"
   mv "$QDIR/export.out" "$path"
-  echo "exported $path"
+  [ "$1" = "quiet" ] || echo "exported $path"
 }
 
 qexport() {
