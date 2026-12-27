@@ -275,11 +275,13 @@ qren() {
   local old="$1" new="$2"
   [ -n "$old" ] && [ -n "$new" ] || { echo "usage: bbq.sh ren <old-path> <new-path>"; exit 1; }
   [ -f "$PATCHROOT/$old" ] || { echo "patch $old not found"; exit 1; }
-  grep -qxF "$old" "$STATUS" 2>/dev/null && { echo "patch $old is applied, cannot rename"; exit 1; }
   [ ! -e "$PATCHROOT/$new" ] || { echo "$new already exists"; exit 1; }
   mkdir -p "$(dirname "$PATCHROOT/$new")"
   mv "$PATCHROOT/$old" "$PATCHROOT/$new"
   awk -v o="$old" -v n="$new" '$1 == o { print n; next } { print }' "$SERIES" > "$SERIES.tmp" && mv "$SERIES.tmp" "$SERIES"
+  if grep -qxF "$old" "$STATUS" 2>/dev/null; then
+    awk -v o="$old" -v n="$new" '$0 == o { print n; next } { print }' "$STATUS" > "$STATUS.tmp" && mv "$STATUS.tmp" "$STATUS"
+  fi
   echo "renamed $old to $new"
 }
 
