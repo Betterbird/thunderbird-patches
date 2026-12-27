@@ -369,10 +369,7 @@ qnew() {
   fi
   echo "$name" >> "$STATUS"
   insert_series "$name"
-  {
-    echo "# Git commit patch"
-    [ -n "$msg" ] && echo "$msg"
-  } > "$path"
+  export_head
   echo "created $name, added to series"
 }
 
