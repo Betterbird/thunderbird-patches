@@ -12,6 +12,8 @@ must_clean() { is_clean || { echo "abort: uncommitted changes"; exit 1; }; }
 
 check_identity() { git config --get user.name > /dev/null && git config --get user.email > /dev/null || { echo "abort: git identity (user.name/user.email) not configured"; exit 1; }; }
 
+check_init() { [ -f "$BASE" ] || { echo "no queue initialised, run bbq init"; exit 1; }; }
+
 patch_message() {
   [ -f "$1" ] || return 0
   local line="" found=0
@@ -163,6 +165,7 @@ apply_patch() {
 }
 
 push_one() {
+  check_init
   must_clean
   git merge-base --is-ancestor "$(cat "$BASE")" HEAD 2>/dev/null || { echo "base out of sync, run bbq init"; exit 1; }
   local next="$(next_patch)"
@@ -171,6 +174,7 @@ push_one() {
 }
 
 pop_one() {
+  check_init
   must_clean
   [ -s "$STATUS" ] || { echo "no patches applied"; return 0; }
   [ "$(git rev-parse HEAD)" != "$(cat "$BASE")" ] || { echo "state file out of sync"; exit 1; }
@@ -187,8 +191,8 @@ pop_one() {
 }
 
 pop_all() {
+  check_init
   must_clean
-  [ -f "$BASE" ] || { echo "no queue initialised"; return 0; }
   [ -s "$STATUS" ] || { echo "no patches applied"; return 0; }
   if [ "$(git rev-parse HEAD)" != "$(cat "$BASE")" ]; then
     local applied=$(wc -l < "$STATUS")
@@ -201,7 +205,7 @@ pop_all() {
 }
 
 qlog() {
-  [ -f "$BASE" ] || { echo "no queue initialised"; return 0; }
+  check_init
   local out="$(git log --oneline --reverse "$(cat "$BASE")..HEAD")"
   [ -n "$out" ] && echo "$out" || echo "no patches applied"
 }
@@ -212,6 +216,7 @@ qfailures() {
 }
 
 qseries() {
+  check_init
   local p=""
   for p in $(list_series); do
     if grep -qxF "$p" "$STATUS" 2>/dev/null; then
@@ -223,6 +228,7 @@ qseries() {
 }
 
 qapp() {
+  check_init
   [ -s "$STATUS" ] || { echo "no patches applied"; return 0; }
   cat "$STATUS"
 }
@@ -264,6 +270,7 @@ qst() {
 qdel() {
   local p="$1"
   [ -n "$p" ] || { echo "usage: bbq.sh del <path>"; exit 1; }
+  check_init
   list_series | grep -qxF "$p" || { echo "patch $p not in series"; exit 1; }
   grep -qxF "$p" "$STATUS" 2>/dev/null && { echo "patch $p is applied, cannot delete"; exit 1; }
   awk -v p="$p" '$1 != p' "$SERIES" > "$SERIES.tmp" && mv "$SERIES.tmp" "$SERIES"
@@ -274,6 +281,7 @@ qdel() {
 qren() {
   local old="$1" new="$2"
   [ -n "$old" ] && [ -n "$new" ] || { echo "usage: bbq.sh ren <old-path> <new-path>"; exit 1; }
+  check_init
   [ -f "$PATCHROOT/$old" ] || { echo "patch $old not found"; exit 1; }
   [ ! -e "$PATCHROOT/$new" ] || { echo "$new already exists"; exit 1; }
   mkdir -p "$(dirname "$PATCHROOT/$new")"
@@ -311,6 +319,7 @@ insert_series() {
 qimport() {
   local url="$1" p="$2"
   [ -n "$url" ] && [ -n "$p" ] || { echo "usage: bbq.sh import <url> <path-under-patches>"; exit 1; }
+  check_init
   local fetch="$url"
   case "$fetch" in
     */rev/*) fetch="${fetch/\/rev\//\/raw-rev\/}" ;;
@@ -324,6 +333,7 @@ qimport() {
 }
 
 qgo() {
+  check_init
   must_clean
   local name="$1" idx=0 n=0 line=""
   while IFS= read -r line; do n=$((n+1)); [ "$line" = "$name" ] && idx=$n; done < "$STATUS"
@@ -362,6 +372,7 @@ qnew() {
     *.patch) ;;
     *) echo "patch path must end in .patch"; exit 1 ;;
   esac
+  check_init
   local path="$PATCHROOT/$name"
   check_identity
   mkdir -p "$(dirname "$path")"
@@ -407,13 +418,16 @@ export_head() {
 qexport() {
   local arg="$1" c="" name=""
   [ -n "$arg" ] || { echo "usage: bbq.sh export <patch-path|commit>"; exit 1; }
-  if grep -qxF "$arg" "$STATUS" 2>/dev/null; then
-    name="$arg"
-    local n=$(grep -nxF "$arg" "$STATUS" | head -n1 | cut -d: -f1)
-    c="$(git rev-list --reverse "$(cat "$BASE")..HEAD" | sed -n "${n}p")"
-  elif list_series | grep -qxF "$arg"; then
-    echo "patch $arg not applied"
-    exit 1
+  if list_series | grep -qxF "$arg"; then
+    check_init
+    if grep -qxF "$arg" "$STATUS" 2>/dev/null; then
+      name="$arg"
+      local n=$(grep -nxF "$arg" "$STATUS" | head -n1 | cut -d: -f1)
+      c="$(git rev-list --reverse "$(cat "$BASE")..HEAD" | sed -n "${n}p")"
+    else
+      echo "patch $arg not applied"
+      exit 1
+    fi
   else
     c="$(git rev-parse --verify "$arg^{commit}" 2>/dev/null)" || { echo "no such patch or commit: $arg"; exit 1; }
   fi
@@ -421,6 +435,7 @@ qexport() {
 }
 
 qref() {
+  check_init
   check_identity
   git add -A -- . ':(exclude)*.rej'
   git commit -q --amend --no-edit --allow-empty
@@ -430,6 +445,7 @@ qref() {
 qmsg() {
   local msg="$1"
   [ -n "$msg" ] || { echo "usage: bbq.sh msg <message>"; exit 1; }
+  check_init
   [ -s "$STATUS" ] || { echo "no patches applied"; exit 1; }
   check_identity
   git commit -q --amend -m "$msg"
@@ -439,6 +455,7 @@ qmsg() {
 qfold() {
   local name="$1"
   [ -n "$name" ] || { echo "usage: bbq.sh fold <path>"; exit 1; }
+  check_init
   [ -s "$STATUS" ] || { echo "no patches applied"; exit 1; }
   grep -qxF "$name" "$STATUS" 2>/dev/null && { echo "patch $name is applied, pop it first"; exit 1; }
   list_series | grep -qxF "$name" || { echo "patch $name not in series"; exit 1; }
